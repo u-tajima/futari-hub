@@ -4,12 +4,15 @@
   :root {
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
-    --surface-bg: #f7f5f0;
-    --surface-card: #ffffff;
-    --brand-primary: #1f4d3f;
-    --color-me: #2e6f5e;
-    --color-partner: #c96a42;
-    --color-both: #3d527a;
+    --bg-grouped: #f2f2f7;
+    --bg-card: #ffffff;
+    --separator: #e5e5ea;
+    --text-primary: #1c1c1e;
+    --text-secondary: #8e8e93;
+    --accent: #0f766e;
+    --dot-me: #0f766e;
+    --dot-partner: #d97757;
+    --dot-both: #3b6ea5;
   }
 
   html,
@@ -18,9 +21,10 @@
     margin: 0;
     padding: 0;
     font-family:
-      -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN",
-      "Yu Gothic UI", "Noto Sans JP", sans-serif;
+      -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans",
+      "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
     -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
   }
 }
 
@@ -39,7 +43,7 @@ dialog.bottom-sheet-dialog {
 dialog.bottom-sheet-dialog[open] {
   display: flex;
   flex-direction: column;
-  animation: sheet-slide-up 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: sheet-slide-up 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 dialog.bottom-sheet-dialog:modal {
@@ -47,8 +51,8 @@ dialog.bottom-sheet-dialog:modal {
 }
 
 dialog.bottom-sheet-dialog::backdrop {
-  background-color: rgba(24, 24, 22, 0.44);
-  backdrop-filter: blur(3px);
+  background-color: rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(2px);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -56,7 +60,7 @@ dialog.bottom-sheet-dialog::backdrop {
 @keyframes sheet-slide-up {
   from {
     opacity: 0;
-    transform: translateY(20px);
+    transform: translateY(24px);
   }
   to {
     opacity: 1;

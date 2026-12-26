@@ -1,15 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
-  ArrowRightLeft,
   Building2,
   CheckCircle2,
   CreditCard,
   Delete,
   ExternalLink,
   FileSpreadsheet,
-  History,
   Mail,
-  Pencil,
   Plus,
   Trash2,
   Upload,
@@ -32,10 +29,10 @@ import { BottomSheet } from './BottomSheet';
 
 const CATEGORIES = ['食費', '日用品', '外食', '光熱費', '交通', '住居・家具', '未分類'];
 const SPLIT_PRESETS = [
-  { label: '50 : 50', ratio: 50 },
-  { label: '100 : 0', ratio: 0 }, // 支払者が全額立替（相手100%負担）
-  { label: '70 : 30', ratio: 70 },
-  { label: '30 : 70', ratio: 30 },
+  { label: '50:50', ratio: 50 },
+  { label: '100:0', ratio: 0 },
+  { label: '70:30', ratio: 70 },
+  { label: '30:70', ratio: 30 },
 ];
 
 export function FinanceView() {
@@ -62,7 +59,7 @@ export function FinanceView() {
   const [quickInputOpen, setQuickInputOpen] = useState(false);
   const [settleSheetOpen, setSettleSheetOpen] = useState(false);
   const [csvSheetOpen, setCsvSheetOpen] = useState(false);
-  const [balanceSheetOpen, setBalanceSheetOpen] = useState(false);
+  const [accountsSheetOpen, setAccountsSheetOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
 
   // Quick input states
@@ -107,13 +104,25 @@ export function FinanceView() {
     [transactions],
   );
 
-  const filteredTransactions = useMemo(() => {
+  const groupedTransactions = useMemo(() => {
     const sorted = [...transactions].sort((a, b) => b.date.localeCompare(a.date));
-    if (filterMode === 'provisional') return sorted.filter((t) => t.status === 'provisional');
-    if (filterMode === 'unsettled') {
-      return sorted.filter((t) => t.payer_type === 'user' && !t.is_settled);
+    const filtered =
+      filterMode === 'provisional'
+        ? sorted.filter((t) => t.status === 'provisional')
+        : filterMode === 'unsettled'
+          ? sorted.filter((t) => t.payer_type === 'user' && !t.is_settled)
+          : sorted;
+
+    const groups: { date: string; items: Transaction[] }[] = [];
+    for (const tx of filtered) {
+      const last = groups[groups.length - 1];
+      if (last && last.date === tx.date) {
+        last.items.push(tx);
+      } else {
+        groups.push({ date: tx.date, items: [tx] });
+      }
     }
-    return sorted;
+    return groups;
   }, [transactions, filterMode]);
 
   const activeMapping = useMemo(() => {
@@ -134,7 +143,6 @@ export function FinanceView() {
 
   const handleKeypad = (key: string) => {
     setAmountDigits((prev) => {
-      if (key === 'C') return '0';
       if (key === 'BS') return prev.length <= 1 ? '0' : prev.slice(0, -1);
       if (prev.length >= 7) return prev;
       if (prev === '0') return key === '00' ? '0' : key;
@@ -235,7 +243,7 @@ export function FinanceView() {
     const value = Number(balanceInput.replace(/,/g, ''));
     if (!Number.isFinite(value) || value < 0) return;
     recordSharedBalance(value, balanceNote);
-    setBalanceSheetOpen(false);
+    setAccountsSheetOpen(false);
   };
 
   const matchCount = csvPreview.filter((i) => i.action === 'match').length;
@@ -243,283 +251,227 @@ export function FinanceView() {
   const dupCount = csvPreview.filter((i) => i.action === 'duplicate').length;
 
   return (
-    <div className="space-y-4 px-4 pt-3 pb-6">
-      {/* A. Shared Account Shortcuts & Balance Memo */}
-      <section className="rounded-3xl border border-stone-200/80 bg-white p-4 shadow-2xs">
-        <div className="mb-2.5 flex items-center justify-between">
-          <span className="text-xs font-bold text-stone-500">共通口座・カード</span>
+    <div className="space-y-5 px-4 pt-1 pb-8">
+      {/* Clean Hero Summary Card (Apple Wallet / Money Forward style) */}
+      <section className="overflow-hidden rounded-2xl bg-white">
+        <div className="px-4 pt-4 pb-3.5">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-[12px] font-medium text-[#8E8E93]">
+                {settlement.amount > 0 && settlement.fromUser && settlement.toUser
+                  ? `${settlement.fromUser.display_name} → ${settlement.toUser.display_name}`
+                  : '未精算バランス'}
+              </p>
+              <p className="mt-0.5 text-[30px] leading-tight font-bold tracking-tight tabular-nums text-[#1C1C1E]">
+                {formatCurrency(settlement.amount)}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSettleSheetOpen(true)}
+              className="rounded-full bg-[#F2F2F7] px-3.5 py-1.5 text-[13px] font-semibold text-[#1C1C1E] transition active:scale-95"
+            >
+              精算
+            </button>
+          </div>
+          <p className="mt-1.5 text-[12px] text-[#8E8E93] tabular-nums">
+            今月の共通支出 {formatCurrency(settlement.sharedTotalThisMonth)}
+            {latestSnapshot ? ` · 口座残高 ${formatCurrency(latestSnapshot.balance)}` : ''}
+          </p>
+        </div>
+
+        {/* 3-column Clean Action Strip */}
+        <div className="grid grid-cols-3 border-t border-[#E5E5EA] text-[12px] font-medium">
+          <button
+            type="button"
+            onClick={openQuickExpense}
+            className="flex flex-col items-center justify-center gap-1 py-3 text-[#0F766E] transition active:bg-[#F2F2F7]"
+          >
+            <Plus className="h-[18px] w-[18px]" />
+            <span>立替を記録</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCsvSheetOpen(true)}
+            className="relative flex flex-col items-center justify-center gap-1 border-x border-[#E5E5EA] py-3 text-[#1C1C1E] transition active:bg-[#F2F2F7]"
+          >
+            <FileSpreadsheet className="h-[18px] w-[18px] text-[#3C3C43]" />
+            <span className="inline-flex items-center gap-1">
+              CSV突合
+              {provisionalCount > 0 && (
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#C68B2C]" />
+              )}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
               setBalanceInput(latestSnapshot ? String(latestSnapshot.balance) : '');
               setBalanceNote(latestSnapshot?.note ?? '');
-              setBalanceSheetOpen(true);
+              setAccountsSheetOpen(true);
             }}
-            className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800 hover:underline"
+            className="flex flex-col items-center justify-center gap-1 py-3 text-[#1C1C1E] transition active:bg-[#F2F2F7]"
           >
-            <Pencil className="h-3 w-3" />
-            残高メモ
+            <Building2 className="h-[18px] w-[18px] text-[#3C3C43]" />
+            <span>共通口座</span>
           </button>
         </div>
+      </section>
 
-        <div className="grid grid-cols-2 gap-2">
-          {(household?.shared_account_links ?? []).map((link) => (
-            <a
-              key={link.id}
-              href={link.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center justify-between gap-2 rounded-2xl border border-stone-200/80 bg-stone-50/80 px-3 py-2.5 transition hover:border-emerald-700/40 active:scale-[0.98]"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                {link.kind === 'bank' ? (
-                  <Building2 className="h-4 w-4 shrink-0 text-[#1F4D3F]" />
-                ) : (
-                  <CreditCard className="h-4 w-4 shrink-0 text-[#3D527A]" />
-                )}
-                <span className="truncate text-xs font-bold text-stone-800">{link.label}</span>
+      {/* Segmented Filter */}
+      <div className="grid grid-cols-3 rounded-xl bg-black/6 p-0.5 text-[12px] font-medium">
+        {(
+          [
+            { id: 'all', label: 'すべて' },
+            { id: 'provisional', label: `仮計上 (${provisionalCount})` },
+            { id: 'unsettled', label: `未精算 (${settlement.unsettledCount})` },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setFilterMode(tab.id)}
+            className={`rounded-[9px] py-1.5 transition ${
+              filterMode === tab.id
+                ? 'bg-white font-semibold text-[#1C1C1E] shadow-2xs'
+                : 'text-[#8E8E93]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Date-grouped Statement List (Bank / Money Forward style) */}
+      {groupedTransactions.length === 0 ? (
+        <div className="rounded-2xl bg-white px-4 py-8 text-center text-[14px] text-[#8E8E93]">
+          該当する明細はありません
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {groupedTransactions.map((group) => (
+            <section key={group.date}>
+              <h3 className="mb-1.5 px-1 text-[12px] font-semibold text-[#8E8E93]">
+                {formatJapaneseDate(group.date)}
+              </h3>
+              <div className="overflow-hidden rounded-2xl bg-white">
+                {group.items.map((tx, idx) => (
+                  <button
+                    key={tx.id}
+                    type="button"
+                    onClick={() => setEditingTx(tx)}
+                    className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition active:bg-[#F2F2F7] ${
+                      idx > 0 ? 'border-t border-[#E5E5EA]' : ''
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        {tx.status === 'provisional' && (
+                          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[#B45309]">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#D97706]" />
+                            仮
+                          </span>
+                        )}
+                        <p className="truncate text-[15px] font-medium text-[#1C1C1E]">
+                          {tx.merchant_name || '店舗名未設定'}
+                        </p>
+                      </div>
+                      <p className="mt-0.5 truncate text-[12px] text-[#8E8E93]">
+                        {tx.category}
+                        {' · '}
+                        {tx.payer_type === 'shared_account'
+                          ? '共通口座'
+                          : `${findUserName(tx.paid_by)}立替${tx.is_settled ? '済' : ''}`}
+                        {tx.memo ? ` · ${tx.memo}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="shrink-0 text-right">
+                      <p className="text-[15px] font-semibold tabular-nums text-[#1C1C1E]">
+                        {formatCurrency(tx.amount)}
+                      </p>
+                      {tx.payer_type === 'user' && tx.split_ratio_me !== 50 && (
+                        <p className="text-[11px] text-[#8E8E93]">
+                          {tx.split_ratio_me}:{100 - tx.split_ratio_me}
+                        </p>
+                      )}
+                    </div>
+                  </button>
+                ))}
               </div>
-              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-stone-400" />
-            </a>
+            </section>
           ))}
         </div>
+      )}
 
-        {latestSnapshot && (
-          <div className="mt-2.5 flex items-center justify-between rounded-2xl bg-[#F4F8F6] px-3.5 py-2 text-xs">
-            <span className="text-stone-500">
-              {latestSnapshot.month.replace('-', '/')} 共通残高
-              {latestSnapshot.note ? ` · ${latestSnapshot.note}` : ''}
-            </span>
-            <span className="font-bold tabular-nums text-stone-900">
-              {formatCurrency(latestSnapshot.balance)}
-            </span>
-          </div>
-        )}
-      </section>
-
-      {/* B. Settlement Summary Card */}
-      <section className="rounded-3xl bg-[#1F4D3F] p-4 text-white shadow-sm">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-[11px] font-medium text-emerald-100/85">未精算の立替バランス</p>
-            {settlement.amount > 0 && settlement.fromUser && settlement.toUser ? (
-              <p className="mt-1 text-lg font-bold tracking-tight">
-                {settlement.fromUser.display_name} → {settlement.toUser.display_name}{' '}
-                <span className="tabular-nums">{formatCurrency(settlement.amount)}</span>
-              </p>
-            ) : (
-              <p className="mt-1 text-lg font-bold">精算済み（差額 ¥0）</p>
-            )}
-            <p className="mt-1 text-[11px] text-emerald-100/75 tabular-nums">
-              未精算 {settlement.unsettledCount}件 · 今月の共通支出{' '}
-              {formatCurrency(settlement.sharedTotalThisMonth)}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSettleSheetOpen(true)}
-            className="inline-flex shrink-0 items-center gap-1 rounded-2xl bg-white/15 px-3 py-2 text-xs font-bold text-white backdrop-blur-xs transition hover:bg-white/25 active:scale-95"
-          >
-            <ArrowRightLeft className="h-3.5 w-3.5" />
-            精算
-          </button>
-        </div>
-
-        <div className="mt-3.5 grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={openQuickExpense}
-            className="flex items-center justify-center gap-1.5 rounded-2xl bg-white py-2.5 text-xs font-bold text-[#1F4D3F] shadow-xs transition active:scale-[0.98]"
-          >
-            <Plus className="h-4 w-4" />
-            立替・現金を記録
-          </button>
-          <button
-            type="button"
-            onClick={() => setCsvSheetOpen(true)}
-            className="flex items-center justify-center gap-1.5 rounded-2xl bg-emerald-950/35 py-2.5 text-xs font-bold text-white ring-1 ring-white/20 transition active:scale-[0.98]"
-          >
-            <FileSpreadsheet className="h-4 w-4" />
-            CSV突合・確定
-            {provisionalCount > 0 && (
-              <span className="rounded-full bg-amber-400 px-1.5 py-0.2 text-[10px] font-extrabold text-stone-900">
-                {provisionalCount}
-              </span>
-            )}
-          </button>
-        </div>
-      </section>
-
-      {/* Filter Pills + Transaction List */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="inline-flex rounded-full bg-stone-200/75 p-0.5 text-[11px] font-bold">
-            {(
-              [
-                { id: 'all', label: 'すべて' },
-                { id: 'provisional', label: `仮計上 (${provisionalCount})` },
-                { id: 'unsettled', label: `未精算 (${settlement.unsettledCount})` },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFilterMode(tab.id)}
-                className={`rounded-full px-3 py-1 transition ${
-                  filterMode === tab.id ? 'bg-white text-stone-900 shadow-2xs' : 'text-stone-500'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={simulateEmailAutoIngest}
-            title="GASメール速報の仮計上をテスト受信"
-            className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-stone-600 active:scale-95"
-          >
-            <Mail className="h-3 w-3 text-amber-700" />
-            速報テスト
-          </button>
-        </div>
-
-        <div className="space-y-2">
-          {filteredTransactions.length === 0 ? (
-            <div className="rounded-3xl border border-dashed border-stone-300/80 bg-white/70 py-8 text-center text-xs text-stone-400">
-              該当する明細はありません
-            </div>
-          ) : (
-            filteredTransactions.map((tx) => (
-              <button
-                key={tx.id}
-                type="button"
-                onClick={() => setEditingTx(tx)}
-                className="flex w-full items-center justify-between gap-3 rounded-2xl border border-stone-200/80 bg-white px-3.5 py-3 text-left shadow-2xs transition active:scale-[0.99]"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {tx.status === 'provisional' && (
-                      <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800">
-                        仮
-                      </span>
-                    )}
-                    <span className="text-[11px] font-medium text-stone-400">
-                      {formatJapaneseDate(tx.date)}
-                    </span>
-                    <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-600">
-                      {tx.category}
-                    </span>
-                    {tx.payer_type === 'user' && (
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                          tx.is_settled
-                            ? 'bg-stone-100 text-stone-400'
-                            : 'bg-emerald-50 text-emerald-800'
-                        }`}
-                      >
-                        {findUserName(tx.paid_by)}立替{tx.is_settled ? '済' : ''}
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-1 truncate text-sm font-bold text-stone-900">
-                    {tx.merchant_name || '店舗名未設定'}
-                  </p>
-                  {tx.memo && <p className="truncate text-[11px] text-stone-500">{tx.memo}</p>}
-                </div>
-
-                <div className="shrink-0 text-right">
-                  <p className="text-base font-extrabold tabular-nums text-stone-900">
-                    {formatCurrency(tx.amount)}
-                  </p>
-                  {tx.payer_type === 'user' && tx.split_ratio_me !== 50 && (
-                    <p className="text-[10px] text-stone-400">
-                      負担 {tx.split_ratio_me}:{100 - tx.split_ratio_me}
-                    </p>
-                  )}
-                </div>
-              </button>
-            ))
-          )}
-        </div>
-      </section>
-
-      {/* SHEET 1: Quick Expense with Custom Keypad */}
+      {/* SHEET 1: Quick Expense with Clean Keypad */}
       <BottomSheet
         open={quickInputOpen}
         onClose={() => setQuickInputOpen(false)}
         title="立替・現金を記録"
-        subtitle="金額・支払者・カテゴリを3タップで入力"
         footer={
           <button
             type="submit"
             form="quick-expense-form"
             disabled={Number(amountDigits) <= 0}
-            className="h-11 w-full rounded-xl bg-[#1F4D3F] text-sm font-bold text-white disabled:opacity-40"
+            className="h-11 w-full rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white disabled:opacity-35"
           >
             {Number(amountDigits) > 0
-              ? `${formatCurrency(Number(amountDigits))} を記録する`
-              : '金額を入力してください'}
+              ? `${formatCurrency(Number(amountDigits))} を記録`
+              : '金額を入力'}
           </button>
         }
       >
         <form id="quick-expense-form" onSubmit={handleSubmitQuickExpense} className="space-y-4">
-          {/* Amount Display */}
-          <div className="rounded-2xl bg-white px-4 py-3 text-right ring-1 ring-stone-200">
-            <p className="text-[11px] font-semibold text-stone-400">金額</p>
-            <p className="text-3xl font-extrabold tracking-tight tabular-nums text-stone-900">
+          <div className="rounded-2xl bg-white px-4 py-3 text-right">
+            <p className="text-[32px] leading-tight font-bold tracking-tight tabular-nums text-[#1C1C1E]">
               ¥{Number(amountDigits).toLocaleString('ja-JP')}
             </p>
           </div>
 
-          {/* Numeric Keypad */}
           <div className="grid grid-cols-3 gap-1.5">
             {['7', '8', '9', '4', '5', '6', '1', '2', '3', '00', '0', 'BS'].map((key) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => handleKeypad(key)}
-                className="flex h-11 items-center justify-center rounded-xl bg-white text-base font-bold text-stone-800 ring-1 ring-stone-200/90 transition active:scale-95 active:bg-stone-100"
+                className="flex h-11 items-center justify-center rounded-xl bg-white text-[17px] font-medium text-[#1C1C1E] transition active:bg-[#E5E5EA]"
               >
-                {key === 'BS' ? <Delete className="h-4 w-4 text-stone-500" /> : key}
+                {key === 'BS' ? <Delete className="h-5 w-5 text-[#8E8E93]" /> : key}
               </button>
             ))}
           </div>
 
-          {/* Payer */}
-          <div>
-            <span className="block text-xs font-semibold text-stone-600">支払者</span>
-            <div className="mt-1.5 grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: 'me', label: `${currentUser.display_name}立替` },
-                  { id: 'partner', label: `${partner?.display_name ?? '相手'}立替` },
-                  { id: 'shared', label: '共通口座' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setPayerChoice(opt.id)}
-                  className={`rounded-xl py-2 text-xs font-bold transition ${
-                    payerChoice === opt.id
-                      ? 'bg-[#1F4D3F] text-white'
-                      : 'border border-stone-200 bg-white text-stone-600'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-black/6 p-0.5 text-[12px] font-medium">
+            {(
+              [
+                { id: 'me', label: `${currentUser.display_name}立替` },
+                { id: 'partner', label: `${partner?.display_name ?? '相手'}立替` },
+                { id: 'shared', label: '共通口座' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setPayerChoice(opt.id)}
+                className={`rounded-[9px] py-2 transition ${
+                  payerChoice === opt.id
+                    ? 'bg-white font-semibold text-[#1C1C1E] shadow-2xs'
+                    : 'text-[#8E8E93]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
 
-          {/* Split Ratio (only for personal advance) */}
           {payerChoice !== 'shared' && (
-            <div className="rounded-2xl border border-stone-200/80 bg-white p-3">
-              <div className="mb-2 flex items-center justify-between text-xs">
-                <span className="font-semibold text-stone-600">負担割合（支払者 : 相手）</span>
-                <span className="font-bold tabular-nums text-[#1F4D3F]">
+            <div className="rounded-2xl bg-white p-3.5">
+              <div className="mb-2 flex items-center justify-between text-[13px]">
+                <span className="text-[#8E8E93]">負担割合（支払者 : 相手）</span>
+                <span className="font-semibold tabular-nums text-[#1C1C1E]">
                   {splitRatio}% : {100 - splitRatio}%
                 </span>
               </div>
@@ -529,10 +481,10 @@ export function FinanceView() {
                     key={p.label}
                     type="button"
                     onClick={() => setSplitRatio(p.ratio)}
-                    className={`rounded-lg py-1.5 text-[11px] font-bold ${
+                    className={`rounded-lg py-1.5 text-[12px] font-medium ${
                       splitRatio === p.ratio
-                        ? 'bg-emerald-50 text-[#1F4D3F] ring-1 ring-[#1F4D3F]'
-                        : 'bg-stone-100 text-stone-600'
+                        ? 'bg-[#0F766E] text-white'
+                        : 'bg-[#F2F2F7] text-[#3C3C43]'
                     }`}
                   >
                     {p.label}
@@ -540,92 +492,152 @@ export function FinanceView() {
                 ))}
               </div>
               <input
+                id="tx-split-range"
+                name="splitRatio"
                 type="range"
                 min={0}
                 max={100}
                 step={5}
                 value={splitRatio}
                 onChange={(e) => setSplitRatio(Number(e.target.value))}
-                className="mt-2.5 w-full accent-[#1F4D3F]"
+                aria-label="負担割合スライダー"
+                className="mt-2.5 w-full accent-[#0F766E]"
               />
             </div>
           )}
 
-          {/* Category */}
-          <div>
-            <span className="block text-xs font-semibold text-stone-600">カテゴリ</span>
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {CATEGORIES.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setCategory(cat)}
-                  className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
-                    category === cat
-                      ? 'bg-[#1F4D3F] text-white'
-                      : 'border border-stone-200 bg-white text-stone-600'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-wrap gap-1.5">
+            {CATEGORIES.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategory(cat)}
+                className={`rounded-full px-3 py-1.5 text-[12px] font-medium transition ${
+                  category === cat ? 'bg-[#0F766E] text-white' : 'bg-white text-[#3C3C43]'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label htmlFor="tx-merchant" className="block text-xs font-semibold text-stone-600">
-                店名・用途
-              </label>
-              <input
-                id="tx-merchant"
-                type="text"
-                value={merchantName}
-                onChange={(e) => setMerchantName(e.target.value)}
-                placeholder="例: スーパー"
-                className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#1F4D3F]"
-              />
-            </div>
-            <div>
-              <label htmlFor="tx-date" className="block text-xs font-semibold text-stone-600">
+          <div className="overflow-hidden rounded-2xl bg-white">
+            <input
+              id="tx-merchant"
+              name="merchant"
+              type="text"
+              value={merchantName}
+              onChange={(e) => setMerchantName(e.target.value)}
+              placeholder="店名・用途"
+              className="w-full px-4 py-3 text-[14px] outline-none"
+            />
+            <div className="flex items-center justify-between border-t border-[#E5E5EA] px-4 py-2.5 text-[14px]">
+              <label htmlFor="tx-date" className="text-[#8E8E93]">
                 日付
               </label>
               <input
                 id="tx-date"
+                name="txDate"
                 type="date"
                 value={txDate}
                 onChange={(e) => setTxDate(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#1F4D3F]"
+                className="rounded-lg bg-[#F2F2F7] px-2.5 py-1 text-[14px] outline-none"
               />
             </div>
-          </div>
-
-          <div>
-            <label htmlFor="tx-memo" className="block text-xs font-semibold text-stone-600">
-              メモ（任意）
-            </label>
             <input
               id="tx-memo"
+              name="memo"
               type="text"
               value={memo}
               onChange={(e) => setMemo(e.target.value)}
-              placeholder="日用品まとめ買いなど"
-              className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#1F4D3F]"
+              placeholder="メモ（任意）"
+              className="w-full border-t border-[#E5E5EA] px-4 py-3 text-[14px] outline-none"
             />
           </div>
         </form>
       </BottomSheet>
 
-      {/* SHEET 2: Edit Provisional / Confirmed Transaction */}
+      {/* SHEET 2: Shared Accounts & Monthly Balance Memo */}
+      <BottomSheet
+        open={accountsSheetOpen}
+        onClose={() => setAccountsSheetOpen(false)}
+        title="共通口座・残高メモ"
+        footer={
+          <button
+            type="submit"
+            form="balance-memo-form"
+            className="h-11 w-full rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
+          >
+            残高メモを保存
+          </button>
+        }
+      >
+        <div className="space-y-4">
+          <div className="overflow-hidden rounded-2xl bg-white">
+            {(household?.shared_account_links ?? []).map((link, idx) => (
+              <a
+                key={link.id}
+                href={link.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`flex items-center justify-between px-4 py-3.5 transition active:bg-[#F2F2F7] ${
+                  idx > 0 ? 'border-t border-[#E5E5EA]' : ''
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  {link.kind === 'bank' ? (
+                    <Building2 className="h-5 w-5 text-[#0F766E]" />
+                  ) : (
+                    <CreditCard className="h-5 w-5 text-[#3B6EA5]" />
+                  )}
+                  <div>
+                    <p className="text-[15px] font-medium text-[#1C1C1E]">{link.label}</p>
+                    <p className="text-[12px] text-[#8E8E93]">{link.institution}</p>
+                  </div>
+                </div>
+                <ExternalLink className="h-4 w-4 text-[#C7C7CC]" />
+              </a>
+            ))}
+          </div>
+
+          <form id="balance-memo-form" onSubmit={handleSaveBalance} className="space-y-2">
+            <p className="px-1 text-[12px] font-semibold text-[#8E8E93]">今月の共通口座残高</p>
+            <div className="overflow-hidden rounded-2xl bg-white">
+              <div className="flex items-center justify-between px-4 py-3">
+                <label htmlFor="bal-amount" className="text-[14px] text-[#8E8E93]">
+                  残高（円）
+                </label>
+                <input
+                  id="bal-amount"
+                  name="balanceAmount"
+                  type="number"
+                  inputMode="numeric"
+                  value={balanceInput}
+                  onChange={(e) => setBalanceInput(e.target.value)}
+                  placeholder="350000"
+                  className="w-36 text-right text-[16px] font-semibold tabular-nums outline-none"
+                  required
+                />
+              </div>
+              <input
+                id="bal-note"
+                name="balanceNote"
+                type="text"
+                value={balanceNote}
+                onChange={(e) => setBalanceNote(e.target.value)}
+                placeholder="メモ（例: 家賃・光熱費引落後）"
+                className="w-full border-t border-[#E5E5EA] px-4 py-3 text-[14px] outline-none"
+              />
+            </div>
+          </form>
+        </div>
+      </BottomSheet>
+
+      {/* SHEET 3: Edit Transaction */}
       <BottomSheet
         open={Boolean(editingTx)}
         onClose={() => setEditingTx(null)}
-        title={editingTx?.status === 'provisional' ? '仮計上明細を編集' : '明細の詳細・編集'}
-        subtitle={
-          editingTx?.status === 'provisional'
-            ? 'メモやカテゴリを入れておくとCSV確定時にも引き継がれます'
-            : undefined
-        }
+        title={editingTx?.status === 'provisional' ? '仮計上明細' : '明細の編集'}
         footer={
           editingTx && (
             <div className="flex items-center gap-2">
@@ -636,16 +648,16 @@ export function FinanceView() {
                   setEditingTx(null);
                 }}
                 aria-label="明細を削除"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 text-rose-600"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#D9534F]"
               >
                 <Trash2 className="h-4 w-4" />
               </button>
               <button
                 type="submit"
                 form="tx-edit-form"
-                className="h-11 flex-1 rounded-xl bg-[#1F4D3F] text-sm font-bold text-white"
+                className="h-11 flex-1 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
               >
-                変更を保存
+                保存
               </button>
             </div>
           )
@@ -666,10 +678,10 @@ export function FinanceView() {
             }}
             className="space-y-4"
           >
-            <div className="flex items-center justify-between rounded-2xl bg-white p-3.5 ring-1 ring-stone-200">
+            <div className="flex items-center justify-between rounded-2xl bg-white px-4 py-3.5">
               <div>
-                <p className="text-xs text-stone-400">{formatJapaneseDate(editingTx.date)}</p>
-                <p className="text-xl font-extrabold tabular-nums text-stone-900">
+                <p className="text-[12px] text-[#8E8E93]">{formatJapaneseDate(editingTx.date)}</p>
+                <p className="text-[22px] font-bold tabular-nums text-[#1C1C1E]">
                   {formatCurrency(editingTx.amount)}
                 </p>
               </div>
@@ -681,118 +693,113 @@ export function FinanceView() {
                     status: editingTx.status === 'provisional' ? 'confirmed' : 'provisional',
                   })
                 }
-                className={`rounded-full px-3 py-1 text-xs font-bold ${
+                className={`rounded-full px-3 py-1 text-[12px] font-semibold ${
                   editingTx.status === 'provisional'
                     ? 'bg-amber-100 text-amber-800'
-                    : 'bg-emerald-100 text-emerald-800'
+                    : 'bg-[#F2F2F7] text-[#3C3C43]'
                 }`}
               >
-                {editingTx.status === 'provisional' ? '仮計上（タップで確定）' : '確定済み'}
+                {editingTx.status === 'provisional' ? '仮計上' : '確定済み'}
               </button>
             </div>
 
-            <div>
-              <label htmlFor="edit-merchant" className="block text-xs font-semibold text-stone-600">
-                店名
-              </label>
+            <div className="overflow-hidden rounded-2xl bg-white">
               <input
                 id="edit-merchant"
+                name="editMerchant"
                 type="text"
                 value={editingTx.merchant_name ?? ''}
                 onChange={(e) => setEditingTx({ ...editingTx, merchant_name: e.target.value })}
-                className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#1F4D3F]"
+                placeholder="店名"
+                className="w-full px-4 py-3 text-[15px] outline-none"
               />
-            </div>
-
-            <div>
-              <span className="block text-xs font-semibold text-stone-600">カテゴリ</span>
-              <div className="mt-1.5 flex flex-wrap gap-1.5">
-                {CATEGORIES.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setEditingTx({ ...editingTx, category: cat })}
-                    className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                      editingTx.category === cat
-                        ? 'bg-[#1F4D3F] text-white'
-                        : 'border border-stone-200 bg-white text-stone-600'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="edit-memo" className="block text-xs font-semibold text-stone-600">
-                メモ
-              </label>
               <input
                 id="edit-memo"
+                name="editMemo"
                 type="text"
                 value={editingTx.memo ?? ''}
                 onChange={(e) => setEditingTx({ ...editingTx, memo: e.target.value })}
-                className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#1F4D3F]"
+                placeholder="メモ"
+                className="w-full border-t border-[#E5E5EA] px-4 py-3 text-[14px] outline-none"
               />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setEditingTx({ ...editingTx, category: cat })}
+                  className={`rounded-full px-3 py-1.5 text-[12px] font-medium ${
+                    editingTx.category === cat ? 'bg-[#0F766E] text-white' : 'bg-white text-[#3C3C43]'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
             </div>
           </form>
         )}
       </BottomSheet>
 
-      {/* SHEET 3: Settlement & History */}
+      {/* SHEET 4: Settlement */}
       <BottomSheet
         open={settleSheetOpen}
         onClose={() => setSettleSheetOpen(false)}
         title="立替精算"
-        subtitle="未精算の立替を一括で精算済みに更新します"
       >
         <div className="space-y-4">
-          <div className="rounded-2xl bg-white p-4 ring-1 ring-stone-200">
+          <div className="rounded-2xl bg-white p-4">
             {settlement.amount > 0 && settlement.fromUser && settlement.toUser ? (
               <>
-                <p className="text-xs font-semibold text-stone-500">精算額</p>
-                <p className="mt-1 text-xl font-extrabold text-stone-900">
-                  {settlement.fromUser.display_name} → {settlement.toUser.display_name}{' '}
-                  <span className="text-[#1F4D3F] tabular-nums">
-                    {formatCurrency(settlement.amount)}
-                  </span>
+                <p className="text-[12px] text-[#8E8E93]">
+                  {settlement.fromUser.display_name} → {settlement.toUser.display_name}
                 </p>
-                <p className="mt-1 text-xs text-stone-500">
-                  対象: 未精算の立替 {settlement.unsettledCount}件（{currentUser.display_name}{' '}
+                <p className="mt-0.5 text-[26px] font-bold tabular-nums text-[#1C1C1E]">
+                  {formatCurrency(settlement.amount)}
+                </p>
+                <p className="mt-1 text-[12px] text-[#8E8E93]">
+                  未精算 {settlement.unsettledCount}件（{currentUser.display_name}{' '}
                   {formatCurrency(settlement.myPaidTotal)} / {partner?.display_name ?? '相手'}{' '}
                   {formatCurrency(settlement.partnerPaidTotal)}）
                 </p>
               </>
             ) : (
-              <p className="text-sm font-bold text-stone-700">
-                現在、精算が必要な差額はありません
-              </p>
+              <p className="text-[15px] font-medium text-[#1C1C1E]">精算差額はありません</p>
             )}
           </div>
 
           {settlement.unsettledCount > 0 && (
-            <div className="space-y-3 rounded-2xl border border-stone-200 bg-white p-4">
-              <input
-                type="text"
-                value={settleNote}
-                onChange={(e) => setSettleNote(e.target.value)}
-                placeholder="精算メモ（例: 12月分をPayPay送金）"
-                className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-[#1F4D3F]"
-              />
-              <label className="flex items-center gap-2 text-xs font-medium text-stone-700">
+            <div className="space-y-3">
+              <div className="overflow-hidden rounded-2xl bg-white">
                 <input
-                  type="checkbox"
-                  checked={notifyOnSettle}
-                  onChange={(e) => setNotifyOnSettle(e.target.checked)}
-                  className="h-4 w-4 accent-[#1F4D3F]"
+                  id="settle-note"
+                  name="settleNote"
+                  type="text"
+                  value={settleNote}
+                  onChange={(e) => setSettleNote(e.target.value)}
+                  placeholder="メモ（例: 12月分送金）"
+                  className="w-full px-4 py-3 text-[14px] outline-none"
                 />
-                精算完了をパートナーにLINE通知する
-              </label>
+                <label
+                  htmlFor="settle-notify"
+                  className="flex items-center justify-between border-t border-[#E5E5EA] px-4 py-3 text-[14px]"
+                >
+                  <span>完了をLINE通知する</span>
+                  <input
+                    id="settle-notify"
+                    name="notifyOnSettle"
+                    type="checkbox"
+                    checked={notifyOnSettle}
+                    onChange={(e) => setNotifyOnSettle(e.target.checked)}
+                    className="h-4 w-4 accent-[#0F766E]"
+                  />
+                </label>
+              </div>
               <button
                 type="button"
                 onClick={handleExecuteSettle}
-                className="flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-[#1F4D3F] text-sm font-bold text-white"
+                className="flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 一括で精算済みにする
@@ -800,52 +807,48 @@ export function FinanceView() {
             </div>
           )}
 
-          <div>
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-stone-500">
-              <History className="h-3.5 w-3.5" />
-              精算履歴
-            </div>
-            {settlements.length === 0 ? (
-              <p className="text-xs text-stone-400">まだ精算履歴はありません</p>
-            ) : (
-              <ul className="space-y-2">
-                {settlements.map((s) => (
-                  <li
+          {settlements.length > 0 && (
+            <div>
+              <p className="mb-1.5 px-1 text-[12px] font-semibold text-[#8E8E93]">精算履歴</p>
+              <div className="overflow-hidden rounded-2xl bg-white">
+                {settlements.map((s, idx) => (
+                  <div
                     key={s.id}
-                    className="flex items-center justify-between rounded-2xl bg-white px-3.5 py-2.5 text-xs ring-1 ring-stone-200/80"
+                    className={`flex items-center justify-between px-4 py-3 ${
+                      idx > 0 ? 'border-t border-[#E5E5EA]' : ''
+                    }`}
                   >
                     <div>
-                      <p className="font-bold text-stone-800">
+                      <p className="text-[14px] font-medium text-[#1C1C1E]">
                         {findUserName(s.from_user_id)} → {findUserName(s.to_user_id)}
                       </p>
-                      <p className="text-[11px] text-stone-400">
+                      <p className="text-[12px] text-[#8E8E93]">
                         {new Date(s.settled_at).toLocaleDateString('ja-JP')} · {s.transaction_count}件
-                        {s.note ? ` · ${s.note}` : ''}
                       </p>
                     </div>
-                    <span className="font-extrabold tabular-nums text-stone-900">
+                    <span className="text-[15px] font-semibold tabular-nums text-[#1C1C1E]">
                       {formatCurrency(s.amount)}
                     </span>
-                  </li>
+                  </div>
                 ))}
-              </ul>
-            )}
-          </div>
+              </div>
+            </div>
+          )}
         </div>
       </BottomSheet>
 
-      {/* SHEET 4: CSV Upload & Reconciliation Preview */}
+      {/* SHEET 5: CSV Reconciliation */}
       <BottomSheet
         open={csvSheetOpen}
         onClose={() => setCsvSheetOpen(false)}
-        title="確定明細CSVインポート"
-        subtitle="仮計上データと自動突合（金額一致・±3日以内）"
+        title="CSV突合・確定"
+        subtitle="仮計上と自動照合（金額一致・±3日以内）"
         footer={
           csvPreview.length > 0 ? (
             <button
               type="button"
               onClick={handleApplyCsv}
-              className="h-11 w-full rounded-xl bg-[#1F4D3F] text-sm font-bold text-white"
+              className="h-11 w-full rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
             >
               確定して反映（更新 {matchCount} / 新規 {newCount}）
             </button>
@@ -853,79 +856,95 @@ export function FinanceView() {
         }
       >
         <div className="space-y-4">
-          {/* Preset Picker */}
-          <div>
-            <label htmlFor="csv-preset" className="block text-xs font-semibold text-stone-600">
-              カード・銀行プリセット
-            </label>
-            <select
-              id="csv-preset"
-              value={csvPreset}
-              onChange={(e) => setCsvPreset(e.target.value as CsvPresetId)}
-              className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-[#1F4D3F]"
-            >
-              {CSV_PRESETS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}（{p.description}）
-                </option>
-              ))}
-            </select>
+          <div className="overflow-hidden rounded-2xl bg-white">
+            <div className="flex items-center justify-between px-4 py-3 text-[14px]">
+              <label htmlFor="csv-preset" className="text-[#8E8E93]">
+                形式
+              </label>
+              <select
+                id="csv-preset"
+                name="csvPreset"
+                value={csvPreset}
+                onChange={(e) => setCsvPreset(e.target.value as CsvPresetId)}
+                className="rounded-lg bg-[#F2F2F7] px-2.5 py-1 text-[13px] outline-none"
+              >
+                {CSV_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {csvPreset === 'custom' && (
+              <div className="grid grid-cols-3 gap-2 border-t border-[#E5E5EA] px-4 py-3">
+                <div>
+                  <label htmlFor="col-date" className="block text-[11px] text-[#8E8E93]">
+                    日付列
+                  </label>
+                  <input
+                    id="col-date"
+                    name="dateCol"
+                    type="number"
+                    min={0}
+                    value={customMapping.dateCol}
+                    onChange={(e) =>
+                      setCustomMapping({ ...customMapping, dateCol: Number(e.target.value) })
+                    }
+                    className="mt-1 w-full rounded-lg bg-[#F2F2F7] px-2 py-1 text-[13px]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="col-merchant" className="block text-[11px] text-[#8E8E93]">
+                    店名列
+                  </label>
+                  <input
+                    id="col-merchant"
+                    name="merchantCol"
+                    type="number"
+                    min={0}
+                    value={customMapping.merchantCol}
+                    onChange={(e) =>
+                      setCustomMapping({ ...customMapping, merchantCol: Number(e.target.value) })
+                    }
+                    className="mt-1 w-full rounded-lg bg-[#F2F2F7] px-2 py-1 text-[13px]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="col-amount" className="block text-[11px] text-[#8E8E93]">
+                    金額列
+                  </label>
+                  <input
+                    id="col-amount"
+                    name="amountCol"
+                    type="number"
+                    min={0}
+                    value={customMapping.amountCol}
+                    onChange={(e) =>
+                      setCustomMapping({ ...customMapping, amountCol: Number(e.target.value) })
+                    }
+                    className="mt-1 w-full rounded-lg bg-[#F2F2F7] px-2 py-1 text-[13px]"
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
-          {csvPreset === 'custom' && (
-            <div className="grid grid-cols-3 gap-2 rounded-2xl bg-white p-3 ring-1 ring-stone-200">
-              <div>
-                <label className="block text-[11px] font-semibold text-stone-500">日付列(0〜)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={customMapping.dateCol}
-                  onChange={(e) =>
-                    setCustomMapping({ ...customMapping, dateCol: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-stone-300 px-2 py-1 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-stone-500">店名列(0〜)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={customMapping.merchantCol}
-                  onChange={(e) =>
-                    setCustomMapping({ ...customMapping, merchantCol: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-stone-300 px-2 py-1 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-stone-500">金額列(0〜)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={customMapping.amountCol}
-                  onChange={(e) =>
-                    setCustomMapping({ ...customMapping, amountCol: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-stone-300 px-2 py-1 text-sm"
-                />
-              </div>
-            </div>
-          )}
-
-          {/* File Upload + Sample CSV Trigger */}
           <div className="space-y-2">
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-stone-300 bg-white px-4 py-5 text-center transition hover:border-[#1F4D3F]">
-              <Upload className="h-6 w-6 text-[#1F4D3F]" />
-              <span className="mt-1.5 text-xs font-bold text-stone-800">
-                CSVファイルを選択（Shift-JIS / UTF-8 自動判定）
+            <label
+              htmlFor="csv-file-input"
+              className="flex cursor-pointer flex-col items-center justify-center rounded-2xl bg-white px-4 py-6 text-center transition active:bg-[#F2F2F7]"
+            >
+              <Upload className="h-5 w-5 text-[#0F766E]" />
+              <span className="mt-1.5 text-[14px] font-medium text-[#1C1C1E]">
+                CSVファイルを選択
               </span>
-              {csvFileName && (
-                <span className="mt-1 text-[11px] text-emerald-800">
-                  読込済: {csvFileName} ({csvEncoding})
-                </span>
-              )}
+              <span className="mt-0.5 text-[12px] text-[#8E8E93]">
+                {csvFileName ? `${csvFileName} (${csvEncoding})` : 'Shift-JIS / UTF-8 自動判定'}
+              </span>
               <input
+                id="csv-file-input"
+                name="csvFile"
                 type="file"
                 accept=".csv,text/csv"
                 onChange={handleCsvFileChange}
@@ -933,131 +952,69 @@ export function FinanceView() {
               />
             </label>
 
-            <button
-              type="button"
-              onClick={handleLoadSampleCsv}
-              className="w-full rounded-xl border border-stone-200 bg-white py-2 text-xs font-semibold text-stone-700 hover:border-emerald-700/40"
-            >
-              サンプル明細CSV（三井住友カード形式）で突合を試す
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleLoadSampleCsv}
+                className="rounded-xl bg-white py-2.5 text-[12px] font-medium text-[#0F766E]"
+              >
+                サンプルCSVで試す
+              </button>
+              <button
+                type="button"
+                onClick={simulateEmailAutoIngest}
+                className="inline-flex items-center justify-center gap-1 rounded-xl bg-white py-2.5 text-[12px] font-medium text-[#3C3C43]"
+              >
+                <Mail className="h-3.5 w-3.5 text-[#8E8E93]" />
+                速報メールテスト
+              </button>
+            </div>
           </div>
 
-          {/* Preview Results */}
           {csvPreview.length > 0 && (
-            <div className="space-y-2.5">
-              <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                <div className="rounded-xl bg-emerald-50 py-2">
-                  <p className="text-[10px] font-semibold text-emerald-700">仮計上を更新</p>
-                  <p className="text-base font-extrabold text-emerald-900">{matchCount}件</p>
-                </div>
-                <div className="rounded-xl bg-sky-50 py-2">
-                  <p className="text-[10px] font-semibold text-sky-700">新規登録</p>
-                  <p className="text-base font-extrabold text-sky-900">{newCount}件</p>
-                </div>
-                <div className="rounded-xl bg-stone-100 py-2">
-                  <p className="text-[10px] font-semibold text-stone-500">重複スキップ</p>
-                  <p className="text-base font-extrabold text-stone-700">{dupCount}件</p>
-                </div>
-              </div>
+            <div className="space-y-2">
+              <p className="px-1 text-[12px] text-[#8E8E93]">
+                一致更新 {matchCount}件 · 新規 {newCount}件 · 重複スキップ {dupCount}件
+              </p>
 
-              <ul className="space-y-2">
-                {csvPreview.map((item) => (
-                  <li
+              <div className="overflow-hidden rounded-2xl bg-white">
+                {csvPreview.map((item, idx) => (
+                  <div
                     key={`${item.row.rowIndex}-${item.row.importHash}`}
-                    className="rounded-2xl border border-stone-200 bg-white p-3 text-xs"
+                    className={`px-4 py-3 ${idx > 0 ? 'border-t border-[#E5E5EA]' : ''}`}
                   >
                     <div className="flex items-center justify-between gap-2">
+                      <p className="truncate text-[14px] font-medium text-[#1C1C1E]">
+                        {item.row.merchantName}
+                      </p>
+                      <span className="shrink-0 text-[14px] font-semibold tabular-nums text-[#1C1C1E]">
+                        {formatCurrency(item.row.amount)}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between text-[12px]">
+                      <span className="text-[#8E8E93]">{item.row.date}</span>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        className={
                           item.action === 'match'
-                            ? 'bg-emerald-100 text-emerald-800'
+                            ? 'font-medium text-[#0F766E]'
                             : item.action === 'new'
-                              ? 'bg-sky-100 text-sky-800'
-                              : 'bg-stone-200 text-stone-600'
-                        }`}
+                              ? 'font-medium text-[#3B6EA5]'
+                              : 'text-[#8E8E93]'
+                        }
                       >
                         {item.action === 'match'
-                          ? '仮計上と一致・更新'
+                          ? '仮計上を更新（メモ保持）'
                           : item.action === 'new'
                             ? '新規確定'
                             : '重複スキップ'}
                       </span>
-                      <span className="font-extrabold tabular-nums text-stone-900">
-                        {formatCurrency(item.row.amount)}
-                      </span>
                     </div>
-
-                    <p className="mt-1.5 font-bold text-stone-900">{item.row.merchantName}</p>
-                    <p className="text-[11px] text-stone-500">確定日: {item.row.date}</p>
-
-                    {item.action === 'match' && item.matchedTransaction && (
-                      <div className="mt-2 rounded-xl bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-emerald-900">
-                        <p>
-                          更新前: {item.matchedTransaction.merchant_name || '店名なし'}（
-                          {item.matchedTransaction.date}）
-                        </p>
-                        <p className="text-emerald-700">
-                          保持: カテゴリ「{item.matchedTransaction.category}」
-                          {item.matchedTransaction.memo
-                            ? ` / メモ「${item.matchedTransaction.memo}」`
-                            : ''}
-                        </p>
-                      </div>
-                    )}
-                  </li>
+                  </div>
                 ))}
-              </ul>
+              </div>
             </div>
           )}
         </div>
-      </BottomSheet>
-
-      {/* SHEET 5: Shared Balance Memo */}
-      <BottomSheet
-        open={balanceSheetOpen}
-        onClose={() => setBalanceSheetOpen(false)}
-        title="共通口座残高を記録"
-        subtitle="月1回の残高メモとして残せます"
-        footer={
-          <button
-            type="submit"
-            form="balance-memo-form"
-            className="h-11 w-full rounded-xl bg-[#1F4D3F] text-sm font-bold text-white"
-          >
-            残高を保存
-          </button>
-        }
-      >
-        <form id="balance-memo-form" onSubmit={handleSaveBalance} className="space-y-4">
-          <div>
-            <label htmlFor="bal-amount" className="block text-xs font-semibold text-stone-600">
-              現在の残高（円）
-            </label>
-            <input
-              id="bal-amount"
-              type="number"
-              inputMode="numeric"
-              value={balanceInput}
-              onChange={(e) => setBalanceInput(e.target.value)}
-              placeholder="350000"
-              className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-base font-bold tabular-nums outline-none focus:border-[#1F4D3F]"
-              required
-            />
-          </div>
-          <div>
-            <label htmlFor="bal-note" className="block text-xs font-semibold text-stone-600">
-              メモ（任意）
-            </label>
-            <input
-              id="bal-note"
-              type="text"
-              value={balanceNote}
-              onChange={(e) => setBalanceNote(e.target.value)}
-              placeholder="例: 家賃・カード引落後"
-              className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#1F4D3F]"
-            />
-          </div>
-        </form>
       </BottomSheet>
     </div>
   );

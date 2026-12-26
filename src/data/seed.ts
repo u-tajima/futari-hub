@@ -69,14 +69,14 @@ export function createInitialSeed(): PersistedState {
       household_id: DEMO_HOUSEHOLD_ID,
       line_user_id: 'U_DEMO_HARUTO',
       display_name: 'ハルト',
-      accent_color: '#2E6F5E',
+      accent_color: '#0F766E',
     },
     {
       id: DEMO_USER_PARTNER_ID,
       household_id: DEMO_HOUSEHOLD_ID,
       line_user_id: 'U_DEMO_YUI',
       display_name: 'ユイ',
-      accent_color: '#C96A42',
+      accent_color: '#D97757',
     },
   ];
 

@@ -1,14 +1,5 @@
 import { useMemo, useState } from 'react';
-import {
-  ArrowRight,
-  Bell,
-  CalendarDays,
-  Check,
-  Clock,
-  ShoppingBag,
-  Utensils,
-  Wallet,
-} from 'lucide-react';
+import { Bell, Check, ChevronRight } from 'lucide-react';
 import {
   addDays,
   doesEventOccurOnDate,
@@ -22,7 +13,7 @@ import { useApp } from '../store/AppContext';
 import type { TabId } from '../types/models';
 import { BottomSheet } from './BottomSheet';
 
-const RETURN_PRESETS = ['18:00頃', '19:00頃', '20:00頃', '21:30以降', '直帰・在宅'];
+const RETURN_PRESETS = ['18:00頃', '19:00頃', '20:00頃', '21:30以降', '在宅'];
 
 export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
   const {
@@ -88,8 +79,7 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
   );
 
   const handleToggleDinner = () => {
-    const next = myStatus?.dinner_needed === true ? false : true;
-    updateDailyStatus({ dinner_needed: next });
+    updateDailyStatus({ dinner_needed: myStatus?.dinner_needed === true ? false : true });
   };
 
   const handleQuickNotifyStatus = () => {
@@ -103,73 +93,62 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
     void sendPartnerNotification(`今日のステータスを更新しました（${dinnerText}${timeText}）`);
   };
 
-  const ownerBadgeColor = (owner: 'me' | 'partner' | 'both') => {
-    if (owner === 'me') return 'bg-[#2E6F5E]';
-    if (owner === 'partner') return 'bg-[#C96A42]';
-    return 'bg-[#3D527A]';
+  const ownerLineColor = (owner: 'me' | 'partner' | 'both') => {
+    if (owner === 'me') return 'bg-[#0F766E]';
+    if (owner === 'partner') return 'bg-[#D97757]';
+    return 'bg-[#3B6EA5]';
+  };
+
+  const formatShortDate = (dateKey: string) => {
+    const [, m, d] = dateKey.split('-').map(Number);
+    return `${m}/${d}`;
   };
 
   return (
-    <div className="space-y-4 px-4 pt-3 pb-6">
-      {/* Date Headline */}
-      <div className="flex items-end justify-between px-0.5">
-        <div>
-          <p className="text-[11px] font-semibold tracking-wider text-stone-400 uppercase">TODAY</p>
-          <h2 className="text-xl font-bold tracking-tight text-stone-900">
-            {formatJapaneseDate(today)}
-          </h2>
-        </div>
+    <div className="space-y-5 px-4 pt-1 pb-8">
+      {/* Sub-header: Date + subtle notify link */}
+      <div className="flex items-center justify-between px-0.5">
+        <p className="text-[13px] font-medium text-[#8E8E93]">{formatJapaneseDate(today)}</p>
         <button
           type="button"
           onClick={handleQuickNotifyStatus}
-          className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 shadow-2xs transition active:scale-95 hover:border-emerald-700/40"
+          className="inline-flex items-center gap-1 text-[13px] font-medium text-[#0F766E] active:opacity-60"
         >
-          <Bell className="h-3.5 w-3.5 text-[#1F4D3F]" />
-          LINE通知
+          <Bell className="h-3.5 w-3.5" />
+          相手に通知
         </button>
       </div>
 
-      {/* Quick Status Card */}
-      <section className="rounded-3xl border border-stone-200/80 bg-white p-4 shadow-2xs">
-        <div className="mb-3 flex items-center justify-between">
-          <span className="text-xs font-bold tracking-wide text-stone-500">今日のステータス</span>
-          <span className="text-[11px] text-stone-400">タップで切替</span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2.5">
-          {/* My Status (Interactive) */}
-          <div className="rounded-2xl bg-[#F4F8F6] p-3 ring-1 ring-emerald-900/10">
-            <div className="mb-2 flex items-center gap-1.5">
+      {/* Section 1: Quick Status (iOS Inset Grouped List) */}
+      <section>
+        <div className="overflow-hidden rounded-2xl bg-white">
+          {/* My row (interactive) */}
+          <div className="flex items-center justify-between gap-2 px-4 py-3">
+            <div className="flex items-center gap-2.5">
               <span
-                className="h-2 w-2 rounded-full"
+                className="h-2.5 w-2.5 rounded-full"
                 style={{ backgroundColor: currentUser.accent_color }}
               />
-              <span className="text-xs font-bold text-stone-800">{currentUser.display_name}</span>
+              <span className="text-[15px] font-semibold text-[#1C1C1E]">
+                {currentUser.display_name}
+              </span>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleToggleDinner}
-                className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold transition active:scale-[0.98] ${
+                className={`rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition active:scale-95 ${
                   myStatus?.dinner_needed === true
-                    ? 'bg-[#1F4D3F] text-white'
-                    : myStatus?.dinner_needed === false
-                      ? 'bg-stone-200 text-stone-700'
-                      : 'bg-white text-stone-600 ring-1 ring-stone-200'
+                    ? 'bg-[#0F766E] text-white'
+                    : 'bg-[#F2F2F7] text-[#3C3C43]'
                 }`}
               >
-                <span className="inline-flex items-center gap-1.5">
-                  <Utensils className="h-3.5 w-3.5" />
-                  夕飯
-                </span>
-                <span>
-                  {myStatus?.dinner_needed === true
-                    ? 'いる'
-                    : myStatus?.dinner_needed === false
-                      ? '不要'
-                      : '未定'}
-                </span>
+                {myStatus?.dinner_needed === true
+                  ? '夕飯 いる'
+                  : myStatus?.dinner_needed === false
+                    ? '夕飯 不要'
+                    : '夕飯 未定'}
               </button>
 
               <button
@@ -178,203 +157,178 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
                   setCustomReturn(myStatus?.return_time ?? '');
                   setReturnSheetOpen(true);
                 }}
-                className="flex w-full items-center justify-between rounded-xl bg-white px-2.5 py-2 text-xs font-semibold text-stone-700 ring-1 ring-stone-200/90 transition active:scale-[0.98]"
+                className="rounded-lg bg-[#F2F2F7] px-2.5 py-1.5 text-[13px] font-medium text-[#1C1C1E] transition active:scale-95"
               >
-                <span className="inline-flex items-center gap-1.5 text-stone-500">
-                  <Clock className="h-3.5 w-3.5" />
-                  帰宅
-                </span>
-                <span className="truncate max-w-[78px] text-stone-900">
-                  {myStatus?.return_time || '未設定'}
-                </span>
+                {myStatus?.return_time || '帰宅未定'}
               </button>
             </div>
           </div>
 
-          {/* Partner Status (Read-only display) */}
-          <div className="rounded-2xl bg-[#FDF7F4] p-3 ring-1 ring-[#C96A42]/15">
-            <div className="mb-2 flex items-center gap-1.5">
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: partner?.accent_color ?? '#C96A42' }}
-              />
-              <span className="text-xs font-bold text-stone-800">
-                {partner?.display_name ?? 'パートナー'}
-              </span>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between rounded-xl bg-white/90 px-2.5 py-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 text-stone-500">
-                  <Utensils className="h-3.5 w-3.5" />
-                  夕飯
-                </span>
+          {/* Partner row */}
+          {partner && (
+            <div className="flex items-center justify-between border-t border-[#E5E5EA] px-4 py-3">
+              <div className="flex items-center gap-2.5">
                 <span
-                  className={`font-bold ${
-                    partnerStatus?.dinner_needed === true
-                      ? 'text-[#C96A42]'
-                      : partnerStatus?.dinner_needed === false
-                        ? 'text-stone-500'
-                        : 'text-stone-400'
-                  }`}
-                >
-                  {partnerStatus?.dinner_needed === true
-                    ? 'いる'
-                    : partnerStatus?.dinner_needed === false
-                      ? '不要'
-                      : '未設定'}
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: partner.accent_color }}
+                />
+                <span className="text-[15px] font-medium text-[#1C1C1E]">
+                  {partner.display_name}
                 </span>
               </div>
-
-              <div className="flex items-center justify-between rounded-xl bg-white/90 px-2.5 py-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 text-stone-500">
-                  <Clock className="h-3.5 w-3.5" />
-                  帰宅
-                </span>
-                <span className="truncate max-w-[78px] font-bold text-stone-800">
-                  {partnerStatus?.return_time || '未設定'}
-                </span>
-              </div>
+              <p className="text-[13px] text-[#8E8E93]">
+                {partnerStatus?.dinner_needed === true
+                  ? '夕飯 いる'
+                  : partnerStatus?.dinner_needed === false
+                    ? '夕飯 不要'
+                    : '夕飯 未定'}
+                {' · '}
+                {partnerStatus?.return_time || '帰宅未定'}
+              </p>
             </div>
-          </div>
+          )}
         </div>
       </section>
 
-      {/* Settlement Compact Summary */}
-      <button
-        type="button"
-        onClick={() => onNavigate('finance')}
-        className="flex w-full items-center justify-between rounded-3xl bg-[#1F4D3F] p-4 text-left text-white shadow-sm transition active:scale-[0.99]"
-      >
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-100/85">
-            <Wallet className="h-3.5 w-3.5" />
-            <span>立替精算サマリー</span>
-            {provisionalCount > 0 && (
-              <span className="ml-1 rounded-full bg-amber-300/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
-                仮計上 {provisionalCount}件
-              </span>
-            )}
-          </div>
-          {settlement.amount > 0 && settlement.fromUser && settlement.toUser ? (
-            <p className="mt-1.5 text-base font-bold tracking-tight">
-              {settlement.fromUser.display_name} → {settlement.toUser.display_name}{' '}
-              <span className="text-lg tabular-nums">{formatCurrency(settlement.amount)}</span>
-            </p>
-          ) : (
-            <p className="mt-1.5 text-base font-bold">精算差額なし</p>
-          )}
-        </div>
-        <ArrowRight className="h-5 w-5 shrink-0 text-emerald-200" />
-      </button>
-
-      {/* Today's Schedule */}
-      <section className="rounded-3xl border border-stone-200/80 bg-white p-4 shadow-2xs">
-        <div className="mb-3 flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <CalendarDays className="h-4 w-4 text-[#1F4D3F]" />
-            <h3 className="text-sm font-bold text-stone-900">今日の予定</h3>
-          </div>
+      {/* Section 2: Today's Schedule */}
+      <section>
+        <div className="mb-1.5 flex items-center justify-between px-1">
+          <h2 className="text-[13px] font-semibold text-[#8E8E93]">今日の予定</h2>
           <button
             type="button"
             onClick={() => onNavigate('calendar')}
-            className="text-xs font-semibold text-emerald-800 hover:underline"
+            className="text-[13px] font-medium text-[#0F766E]"
           >
-            すべて見る
+            カレンダー
           </button>
         </div>
 
-        {todayEvents.length === 0 ? (
-          <p className="rounded-2xl bg-stone-50 py-5 text-center text-xs text-stone-400">
-            今日の予定はありません
-          </p>
-        ) : (
-          <ul className="space-y-2">
-            {todayEvents.map((ev) => (
-              <li
+        <div className="overflow-hidden rounded-2xl bg-white">
+          {todayEvents.length === 0 ? (
+            <p className="px-4 py-4 text-[14px] text-[#8E8E93]">予定はありません</p>
+          ) : (
+            todayEvents.map((ev, idx) => (
+              <button
                 key={ev.id}
+                type="button"
                 onClick={() => onNavigate('calendar')}
-                className="flex cursor-pointer items-center gap-3 rounded-2xl bg-stone-50/90 px-3 py-2.5 transition hover:bg-stone-100"
+                className={`flex w-full items-center gap-3 px-4 py-3 text-left transition active:bg-[#F2F2F7] ${
+                  idx > 0 ? 'border-t border-[#E5E5EA]' : ''
+                }`}
               >
-                <span className={`h-8 w-1 shrink-0 rounded-full ${ownerBadgeColor(ev.owner_type)}`} />
+                <span className={`h-8 w-[3px] shrink-0 rounded-full ${ownerLineColor(ev.owner_type)}`} />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-stone-900">{ev.title}</p>
-                  <p className="text-[11px] text-stone-500">
+                  <p className="truncate text-[15px] font-medium text-[#1C1C1E]">{ev.title}</p>
+                  <p className="mt-0.5 text-[12px] text-[#8E8E93]">
                     {formatTimeRange(ev.start_at, ev.end_at, ev.is_all_day)}
                   </p>
                 </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {/* Shopping & Upcoming Tasks */}
-      <section className="rounded-3xl border border-stone-200/80 bg-white p-4 shadow-2xs">
-        <div className="mb-3 flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <ShoppingBag className="h-4 w-4 text-[#1F4D3F]" />
-            <h3 className="text-sm font-bold text-stone-900">買い物・期限間近</h3>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('tasks')}
-            className="text-xs font-semibold text-emerald-800 hover:underline"
-          >
-            タスクへ
-          </button>
-        </div>
-
-        <div className="space-y-2">
-          {shoppingPending.slice(0, 4).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => toggleTaskComplete(item.id)}
-              className="flex w-full items-center gap-3 rounded-2xl border border-stone-100 bg-stone-50/70 px-3 py-2.5 text-left transition active:scale-[0.99]"
-            >
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-stone-300 bg-white text-transparent">
-                <Check className="h-3.5 w-3.5" />
-              </span>
-              <span className="min-w-0 flex-1 truncate text-sm font-medium text-stone-800">
-                {item.title}
-              </span>
-              <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                買い物
-              </span>
-            </button>
-          ))}
-
-          {upcomingTasks.slice(0, 3).map((task) => (
-            <button
-              key={task.id}
-              type="button"
-              onClick={() => onNavigate('tasks')}
-              className="flex w-full items-center justify-between gap-2 rounded-2xl border border-amber-200/60 bg-amber-50/50 px-3 py-2.5 text-left"
-            >
-              <span className="min-w-0 flex-1 truncate text-sm font-medium text-stone-800">
-                {task.title}
-              </span>
-              <span className="shrink-0 text-[11px] font-semibold text-amber-800">
-                {task.due_date ? formatJapaneseDate(task.due_date) : ''}
-              </span>
-            </button>
-          ))}
-
-          {shoppingPending.length === 0 && upcomingTasks.length === 0 && (
-            <p className="rounded-2xl bg-stone-50 py-5 text-center text-xs text-stone-400">
-              未完了の買い物や期限間近のタスクはありません
-            </p>
+                <ChevronRight className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
+              </button>
+            ))
           )}
         </div>
       </section>
 
-      {/* Return Time Picker Sheet */}
+      {/* Section 3: Shopping & Upcoming (iOS Reminders style) */}
+      <section>
+        <div className="mb-1.5 flex items-center justify-between px-1">
+          <h2 className="text-[13px] font-semibold text-[#8E8E93]">買い物・期限間近</h2>
+          <button
+            type="button"
+            onClick={() => onNavigate('tasks')}
+            className="text-[13px] font-medium text-[#0F766E]"
+          >
+            すべて
+          </button>
+        </div>
+
+        <div className="overflow-hidden rounded-2xl bg-white">
+          {shoppingPending.length === 0 && upcomingTasks.length === 0 ? (
+            <p className="px-4 py-4 text-[14px] text-[#8E8E93]">すべて完了しています</p>
+          ) : (
+            <>
+              {shoppingPending.slice(0, 4).map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => toggleTaskComplete(item.id)}
+                  className={`flex w-full items-center gap-3 px-4 py-3 text-left transition active:bg-[#F2F2F7] ${
+                    idx > 0 ? 'border-t border-[#E5E5EA]' : ''
+                  }`}
+                >
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-[1.5px] border-[#C7C7CC] text-transparent">
+                    <Check className="h-3 w-3" />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[15px] text-[#1C1C1E]">
+                    {item.title}
+                  </span>
+                  <span className="shrink-0 text-[12px] text-[#8E8E93]">買い物</span>
+                </button>
+              ))}
+
+              {upcomingTasks.slice(0, 3).map((task, idx) => (
+                <button
+                  key={task.id}
+                  type="button"
+                  onClick={() => onNavigate('tasks')}
+                  className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition active:bg-[#F2F2F7] ${
+                    idx > 0 || shoppingPending.length > 0 ? 'border-t border-[#E5E5EA]' : ''
+                  }`}
+                >
+                  <span className="min-w-0 flex-1 truncate text-[15px] text-[#1C1C1E]">
+                    {task.title}
+                  </span>
+                  <span className="shrink-0 text-[12px] font-medium text-[#D97757] tabular-nums">
+                    {task.due_date ? `${formatShortDate(task.due_date)}まで` : ''}
+                  </span>
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* Section 4: Settlement Single Clean Row */}
+      <section>
+        <div className="mb-1.5 flex items-center justify-between px-1">
+          <h2 className="text-[13px] font-semibold text-[#8E8E93]">今月の立替精算</h2>
+          {provisionalCount > 0 && (
+            <span className="text-[12px] text-[#8E8E93]">仮計上 {provisionalCount}件</span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('finance')}
+          className="flex w-full items-center justify-between rounded-2xl bg-white px-4 py-3.5 text-left transition active:bg-[#F2F2F7]"
+        >
+          <div>
+            {settlement.amount > 0 && settlement.fromUser && settlement.toUser ? (
+              <>
+                <p className="text-[13px] text-[#8E8E93]">
+                  {settlement.fromUser.display_name} → {settlement.toUser.display_name}
+                </p>
+                <p className="mt-0.5 text-[22px] font-bold tracking-tight tabular-nums text-[#1C1C1E]">
+                  {formatCurrency(settlement.amount)}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-[13px] text-[#8E8E93]">未精算バランス</p>
+                <p className="mt-0.5 text-[18px] font-semibold text-[#1C1C1E]">差額なし</p>
+              </>
+            )}
+          </div>
+          <ChevronRight className="h-5 w-5 text-[#C7C7CC]" />
+        </button>
+      </section>
+
+      {/* Return Time Sheet */}
       <BottomSheet
         open={returnSheetOpen}
         onClose={() => setReturnSheetOpen(false)}
-        title="帰宅予定を更新"
-        subtitle="ワンタップまたは自由入力で共有できます"
+        title="帰宅予定"
       >
         <div className="space-y-4">
           <div className="grid grid-cols-3 gap-2">
@@ -386,10 +340,10 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
                   updateDailyStatus({ return_time: preset });
                   setReturnSheetOpen(false);
                 }}
-                className={`rounded-xl border px-3 py-2.5 text-xs font-semibold transition active:scale-95 ${
+                className={`rounded-xl py-2.5 text-[13px] font-medium transition active:scale-95 ${
                   myStatus?.return_time === preset
-                    ? 'border-[#1F4D3F] bg-[#1F4D3F] text-white'
-                    : 'border-stone-200 bg-white text-stone-700'
+                    ? 'bg-[#0F766E] text-white'
+                    : 'bg-white text-[#1C1C1E]'
                 }`}
               >
                 {preset}
@@ -406,15 +360,17 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
             className="flex gap-2"
           >
             <input
+              id="custom-return-time"
+              name="customReturnTime"
               type="text"
               value={customReturn}
               onChange={(e) => setCustomReturn(e.target.value)}
-              placeholder="例: 20:30 駅着"
-              className="flex-1 rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#1F4D3F]"
+              placeholder="自由入力（例: 20:30 駅着）"
+              className="flex-1 rounded-xl bg-white px-3.5 py-2.5 text-[14px] outline-none ring-1 ring-black/8 focus:ring-[#0F766E]"
             />
             <button
               type="submit"
-              className="rounded-xl bg-[#1F4D3F] px-4 py-2.5 text-sm font-semibold text-white"
+              className="rounded-xl bg-[#0F766E] px-4 py-2.5 text-[14px] font-semibold text-white"
             >
               保存
             </button>
