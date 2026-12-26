@@ -24,23 +24,17 @@ import {
 import { addDays, formatCurrency, formatJapaneseDate, getTodayKey } from '../lib/date';
 import { calculateSettlement } from '../lib/settlement';
 import { useApp } from '../store/AppContext';
-import type { PayerType, Transaction } from '../types/models';
+import { PARTY_LABELS, type PartyId, type Transaction } from '../types/models';
 import { BottomSheet } from './BottomSheet';
 
 const CATEGORIES = ['食費', '日用品', '外食', '光熱費', '交通', '住居・家具', '未分類'];
-const SPLIT_PRESETS = [
-  { label: '50:50', ratio: 50 },
-  { label: '100:0', ratio: 0 },
-  { label: '70:30', ratio: 70 },
-  { label: '30:70', ratio: 30 },
-];
+const PARTIES: PartyId[] = ['husband', 'wife', 'house'];
 
 export function FinanceView() {
   const {
     household,
     users,
     currentUser,
-    partner,
     transactions,
     settlements,
     addTransaction,
@@ -62,14 +56,14 @@ export function FinanceView() {
   const [accountsSheetOpen, setAccountsSheetOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
 
-  // Quick input states
+  // Quick input states (立替元 / 立替先: 夫・妻・家)
   const [amountDigits, setAmountDigits] = useState('0');
-  const [payerChoice, setPayerChoice] = useState<'me' | 'partner' | 'shared'>('me');
+  const [payerParty, setPayerParty] = useState<PartyId>(currentUser.party_role);
+  const [bearerParty, setBearerParty] = useState<PartyId>('house');
   const [category, setCategory] = useState('食費');
   const [merchantName, setMerchantName] = useState('');
   const [memo, setMemo] = useState('');
   const [txDate, setTxDate] = useState(getTodayKey());
-  const [splitRatio, setSplitRatio] = useState(50);
 
   // Balance snapshot states
   const latestSnapshot = household?.shared_balance_snapshots[0] ?? null;
@@ -94,10 +88,7 @@ export function FinanceView() {
   const [csvMatrix, setCsvMatrix] = useState<string[][]>([]);
   const [csvFileName, setCsvFileName] = useState('');
 
-  const settlement = useMemo(
-    () => calculateSettlement(transactions, currentUser, partner),
-    [transactions, currentUser, partner],
-  );
+  const settlement = useMemo(() => calculateSettlement(transactions), [transactions]);
 
   const provisionalCount = useMemo(
     () => transactions.filter((t) => t.status === 'provisional').length,
@@ -110,17 +101,14 @@ export function FinanceView() {
       filterMode === 'provisional'
         ? sorted.filter((t) => t.status === 'provisional')
         : filterMode === 'unsettled'
-          ? sorted.filter((t) => t.payer_type === 'user' && !t.is_settled)
+          ? sorted.filter((t) => t.payer_party !== t.bearer_party && !t.is_settled)
           : sorted;
 
     const groups: { date: string; items: Transaction[] }[] = [];
     for (const tx of filtered) {
       const last = groups[groups.length - 1];
-      if (last && last.date === tx.date) {
-        last.items.push(tx);
-      } else {
-        groups.push({ date: tx.date, items: [tx] });
-      }
+      if (last && last.date === tx.date) last.items.push(tx);
+      else groups.push({ date: tx.date, items: [tx] });
     }
     return groups;
   }, [transactions, filterMode]);
@@ -136,11 +124,6 @@ export function FinanceView() {
     return reconcileCsvRows(rows, transactions);
   }, [csvMatrix, activeMapping, csvPreset, transactions]);
 
-  const findUserName = (id: string | null) => {
-    if (!id) return '共通口座';
-    return users.find((u) => u.id === id)?.display_name ?? 'メンバー';
-  };
-
   const handleKeypad = (key: string) => {
     setAmountDigits((prev) => {
       if (key === 'BS') return prev.length <= 1 ? '0' : prev.slice(0, -1);
@@ -152,12 +135,12 @@ export function FinanceView() {
 
   const openQuickExpense = () => {
     setAmountDigits('0');
-    setPayerChoice('me');
+    setPayerParty(currentUser.party_role);
+    setBearerParty('house');
     setCategory('食費');
     setMerchantName('');
     setMemo('');
     setTxDate(getTodayKey());
-    setSplitRatio(50);
     setQuickInputOpen(true);
   };
 
@@ -166,13 +149,11 @@ export function FinanceView() {
     const amount = Number(amountDigits);
     if (!Number.isFinite(amount) || amount <= 0) return;
 
-    const payerType: PayerType = payerChoice === 'shared' ? 'shared_account' : 'user';
-    const paidBy =
-      payerChoice === 'shared'
+    const isAdvance = payerParty !== bearerParty;
+    const paidByUser =
+      payerParty === 'house'
         ? null
-        : payerChoice === 'me'
-          ? currentUser.id
-          : partner?.id ?? currentUser.id;
+        : users.find((u) => u.party_role === payerParty)?.id ?? currentUser.id;
 
     addTransaction({
       date: txDate,
@@ -180,10 +161,12 @@ export function FinanceView() {
       merchant_name: merchantName.trim() || memo.trim() || category,
       category,
       memo: memo.trim() || null,
-      payer_type: payerType,
-      paid_by: paidBy,
-      split_ratio_me: payerType === 'shared_account' ? 50 : splitRatio,
-      is_settled: payerType === 'shared_account',
+      payer_party: payerParty,
+      bearer_party: bearerParty,
+      payer_type: payerParty === 'house' ? 'shared_account' : 'user',
+      paid_by: paidByUser,
+      split_ratio_me: 50,
+      is_settled: !isAdvance,
       source: 'manual',
       status: 'confirmed',
       import_hash: null,
@@ -223,16 +206,16 @@ export function FinanceView() {
   const handleExecuteSettle = () => {
     if (settlement.unsettledTransactionIds.length === 0) return;
     executeSettlement({
-      fromUserId: settlement.fromUser?.id ?? null,
-      toUserId: settlement.toUser?.id ?? null,
-      amount: settlement.amount,
+      transfers: settlement.transfers,
+      amount: settlement.totalAmount,
       transactionIds: settlement.unsettledTransactionIds,
       note: settleNote,
     });
-    if (notifyOnSettle && settlement.fromUser && settlement.toUser && settlement.amount > 0) {
-      void sendPartnerNotification(
-        `立替精算を完了しました（${settlement.fromUser.display_name} → ${settlement.toUser.display_name} ${formatCurrency(settlement.amount)}）`,
-      );
+    if (notifyOnSettle && settlement.transfers.length > 0) {
+      const detail = settlement.transfers
+        .map((tr) => `${PARTY_LABELS[tr.from]}→${PARTY_LABELS[tr.to]} ${formatCurrency(tr.amount)}`)
+        .join(' / ');
+      void sendPartnerNotification(`立替精算を完了しました（${detail}）`);
     }
     setSettleNote('');
     setSettleSheetOpen(false);
@@ -246,36 +229,58 @@ export function FinanceView() {
     setAccountsSheetOpen(false);
   };
 
+  const formatPartyRelation = (tx: Transaction) => {
+    if (tx.payer_party === tx.bearer_party) {
+      return PARTY_LABELS[tx.payer_party];
+    }
+    const suffix = tx.is_settled ? ' (済)' : '';
+    return `${PARTY_LABELS[tx.payer_party]}→${PARTY_LABELS[tx.bearer_party]}${suffix}`;
+  };
+
   const matchCount = csvPreview.filter((i) => i.action === 'match').length;
   const newCount = csvPreview.filter((i) => i.action === 'new').length;
   const dupCount = csvPreview.filter((i) => i.action === 'duplicate').length;
 
   return (
     <div className="space-y-5 px-4 pt-1 pb-8">
-      {/* Clean Hero Summary Card (Apple Wallet / Money Forward style) */}
+      {/* Clean Hero Summary Card (夫・妻・家 3-party settlement) */}
       <section className="overflow-hidden rounded-2xl bg-white">
         <div className="px-4 pt-4 pb-3.5">
           <div className="flex items-start justify-between gap-2">
-            <div>
-              <p className="text-[12px] font-medium text-[#8E8E93]">
-                {settlement.amount > 0 && settlement.fromUser && settlement.toUser
-                  ? `${settlement.fromUser.display_name} → ${settlement.toUser.display_name}`
-                  : '未精算バランス'}
-              </p>
-              <p className="mt-0.5 text-[30px] leading-tight font-bold tracking-tight tabular-nums text-[#1C1C1E]">
-                {formatCurrency(settlement.amount)}
-              </p>
+            <div className="min-w-0 flex-1">
+              <p className="text-[12px] font-medium text-[#8E8E93]">未精算の立替</p>
+              {settlement.transfers.length === 0 ? (
+                <p className="mt-1 text-[22px] font-bold text-[#1C1C1E]">精算済み</p>
+              ) : (
+                <div className="mt-1.5 space-y-1">
+                  {settlement.transfers.map((tr) => (
+                    <div
+                      key={`${tr.from}-${tr.to}`}
+                      className="flex items-baseline gap-2.5"
+                    >
+                      <span className="text-[14px] font-medium text-[#636366]">
+                        {PARTY_LABELS[tr.from]} → {PARTY_LABELS[tr.to]}
+                      </span>
+                      <span className="text-[22px] leading-tight font-bold tracking-tight tabular-nums text-[#1C1C1E]">
+                        {formatCurrency(tr.amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
+
             <button
               type="button"
               onClick={() => setSettleSheetOpen(true)}
-              className="rounded-full bg-[#F2F2F7] px-3.5 py-1.5 text-[13px] font-semibold text-[#1C1C1E] transition active:scale-95"
+              className="shrink-0 rounded-full bg-[#F2F2F7] px-3.5 py-1.5 text-[13px] font-semibold text-[#1C1C1E] transition active:scale-95"
             >
               精算
             </button>
           </div>
-          <p className="mt-1.5 text-[12px] text-[#8E8E93] tabular-nums">
-            今月の共通支出 {formatCurrency(settlement.sharedTotalThisMonth)}
+
+          <p className="mt-2 text-[12px] text-[#8E8E93] tabular-nums">
+            今月の家計支出 {formatCurrency(settlement.sharedTotalThisMonth)}
             {latestSnapshot ? ` · 口座残高 ${formatCurrency(latestSnapshot.balance)}` : ''}
           </p>
         </div>
@@ -344,7 +349,7 @@ export function FinanceView() {
         ))}
       </div>
 
-      {/* Date-grouped Statement List (Bank / Money Forward style) */}
+      {/* Date-grouped Statement List */}
       {groupedTransactions.length === 0 ? (
         <div className="rounded-2xl bg-white px-4 py-8 text-center text-[14px] text-[#8E8E93]">
           該当する明細はありません
@@ -379,25 +384,14 @@ export function FinanceView() {
                         </p>
                       </div>
                       <p className="mt-0.5 truncate text-[12px] text-[#8E8E93]">
-                        {tx.category}
-                        {' · '}
-                        {tx.payer_type === 'shared_account'
-                          ? '共通口座'
-                          : `${findUserName(tx.paid_by)}立替${tx.is_settled ? '済' : ''}`}
+                        {tx.category} · {formatPartyRelation(tx)}
                         {tx.memo ? ` · ${tx.memo}` : ''}
                       </p>
                     </div>
 
-                    <div className="shrink-0 text-right">
-                      <p className="text-[15px] font-semibold tabular-nums text-[#1C1C1E]">
-                        {formatCurrency(tx.amount)}
-                      </p>
-                      {tx.payer_type === 'user' && tx.split_ratio_me !== 50 && (
-                        <p className="text-[11px] text-[#8E8E93]">
-                          {tx.split_ratio_me}:{100 - tx.split_ratio_me}
-                        </p>
-                      )}
-                    </div>
+                    <p className="shrink-0 text-[15px] font-semibold tabular-nums text-[#1C1C1E]">
+                      {formatCurrency(tx.amount)}
+                    </p>
                   </button>
                 ))}
               </div>
@@ -406,11 +400,11 @@ export function FinanceView() {
         </div>
       )}
 
-      {/* SHEET 1: Quick Expense with Clean Keypad */}
+      {/* SHEET 1: Quick Expense (立替元 / 立替先: 夫・妻・家) */}
       <BottomSheet
         open={quickInputOpen}
         onClose={() => setQuickInputOpen(false)}
-        title="立替・現金を記録"
+        title="立替・支出を記録"
         footer={
           <button
             type="submit"
@@ -444,67 +438,58 @@ export function FinanceView() {
             ))}
           </div>
 
-          <div className="grid grid-cols-3 gap-1 rounded-xl bg-black/6 p-0.5 text-[12px] font-medium">
-            {(
-              [
-                { id: 'me', label: `${currentUser.display_name}立替` },
-                { id: 'partner', label: `${partner?.display_name ?? '相手'}立替` },
-                { id: 'shared', label: '共通口座' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setPayerChoice(opt.id)}
-                className={`rounded-[9px] py-2 transition ${
-                  payerChoice === opt.id
-                    ? 'bg-white font-semibold text-[#1C1C1E] shadow-2xs'
-                    : 'text-[#8E8E93]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {payerChoice !== 'shared' && (
-            <div className="rounded-2xl bg-white p-3.5">
-              <div className="mb-2 flex items-center justify-between text-[13px]">
-                <span className="text-[#8E8E93]">負担割合（支払者 : 相手）</span>
-                <span className="font-semibold tabular-nums text-[#1C1C1E]">
-                  {splitRatio}% : {100 - splitRatio}%
-                </span>
-              </div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {SPLIT_PRESETS.map((p) => (
+          {/* 立替元 / 立替先 (夫 / 妻 / 家) */}
+          <div className="space-y-3 rounded-2xl bg-white p-3.5">
+            <div>
+              <p className="mb-1.5 text-[12px] font-medium text-[#8E8E93]">
+                立替元（払った）
+              </p>
+              <div className="grid grid-cols-3 gap-1 rounded-xl bg-[#F2F2F7] p-0.5 text-[14px]">
+                {PARTIES.map((p) => (
                   <button
-                    key={p.label}
+                    key={`payer-${p}`}
                     type="button"
-                    onClick={() => setSplitRatio(p.ratio)}
-                    className={`rounded-lg py-1.5 text-[12px] font-medium ${
-                      splitRatio === p.ratio
-                        ? 'bg-[#0F766E] text-white'
-                        : 'bg-[#F2F2F7] text-[#3C3C43]'
+                    onClick={() => setPayerParty(p)}
+                    className={`rounded-[9px] py-1.5 transition ${
+                      payerParty === p
+                        ? 'bg-white font-semibold text-[#1C1C1E] shadow-2xs'
+                        : 'text-[#8E8E93]'
                     }`}
                   >
-                    {p.label}
+                    {PARTY_LABELS[p]}
                   </button>
                 ))}
               </div>
-              <input
-                id="tx-split-range"
-                name="splitRatio"
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={splitRatio}
-                onChange={(e) => setSplitRatio(Number(e.target.value))}
-                aria-label="負担割合スライダー"
-                className="mt-2.5 w-full accent-[#0F766E]"
-              />
             </div>
-          )}
+
+            <div>
+              <p className="mb-1.5 text-[12px] font-medium text-[#8E8E93]">
+                立替先（本来の負担）
+              </p>
+              <div className="grid grid-cols-3 gap-1 rounded-xl bg-[#F2F2F7] p-0.5 text-[14px]">
+                {PARTIES.map((p) => (
+                  <button
+                    key={`bearer-${p}`}
+                    type="button"
+                    onClick={() => setBearerParty(p)}
+                    className={`rounded-[9px] py-1.5 transition ${
+                      bearerParty === p
+                        ? 'bg-white font-semibold text-[#1C1C1E] shadow-2xs'
+                        : 'text-[#8E8E93]'
+                    }`}
+                  >
+                    {PARTY_LABELS[p]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <p className="text-right text-[12px] text-[#0F766E]">
+              {payerParty === bearerParty
+                ? `${PARTY_LABELS[payerParty]}の通常支出（精算なし）`
+                : `精算: ${PARTY_LABELS[bearerParty]} → ${PARTY_LABELS[payerParty]}`}
+            </p>
+          </div>
 
           <div className="flex flex-wrap gap-1.5">
             {CATEGORIES.map((cat) => (
@@ -673,6 +658,10 @@ export function FinanceView() {
                 category: editingTx.category,
                 memo: editingTx.memo,
                 status: editingTx.status,
+                payer_party: editingTx.payer_party,
+                bearer_party: editingTx.bearer_party,
+                is_settled:
+                  editingTx.payer_party === editingTx.bearer_party ? true : editingTx.is_settled,
               });
               setEditingTx(null);
             }}
@@ -701,6 +690,47 @@ export function FinanceView() {
               >
                 {editingTx.status === 'provisional' ? '仮計上' : '確定済み'}
               </button>
+            </div>
+
+            <div className="space-y-3 rounded-2xl bg-white p-3.5">
+              <div>
+                <p className="mb-1 text-[12px] text-[#8E8E93]">立替元（払った）</p>
+                <div className="grid grid-cols-3 gap-1 rounded-xl bg-[#F2F2F7] p-0.5 text-[13px]">
+                  {PARTIES.map((p) => (
+                    <button
+                      key={`edit-payer-${p}`}
+                      type="button"
+                      onClick={() => setEditingTx({ ...editingTx, payer_party: p })}
+                      className={`rounded-[9px] py-1.5 ${
+                        editingTx.payer_party === p
+                          ? 'bg-white font-semibold text-[#1C1C1E] shadow-2xs'
+                          : 'text-[#8E8E93]'
+                      }`}
+                    >
+                      {PARTY_LABELS[p]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="mb-1 text-[12px] text-[#8E8E93]">立替先（本来の負担）</p>
+                <div className="grid grid-cols-3 gap-1 rounded-xl bg-[#F2F2F7] p-0.5 text-[13px]">
+                  {PARTIES.map((p) => (
+                    <button
+                      key={`edit-bearer-${p}`}
+                      type="button"
+                      onClick={() => setEditingTx({ ...editingTx, bearer_party: p })}
+                      className={`rounded-[9px] py-1.5 ${
+                        editingTx.bearer_party === p
+                          ? 'bg-white font-semibold text-[#1C1C1E] shadow-2xs'
+                          : 'text-[#8E8E93]'
+                      }`}
+                    >
+                      {PARTY_LABELS[p]}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             <div className="overflow-hidden rounded-2xl bg-white">
@@ -750,22 +780,27 @@ export function FinanceView() {
       >
         <div className="space-y-4">
           <div className="rounded-2xl bg-white p-4">
-            {settlement.amount > 0 && settlement.fromUser && settlement.toUser ? (
-              <>
-                <p className="text-[12px] text-[#8E8E93]">
-                  {settlement.fromUser.display_name} → {settlement.toUser.display_name}
-                </p>
-                <p className="mt-0.5 text-[26px] font-bold tabular-nums text-[#1C1C1E]">
-                  {formatCurrency(settlement.amount)}
-                </p>
-                <p className="mt-1 text-[12px] text-[#8E8E93]">
-                  未精算 {settlement.unsettledCount}件（{currentUser.display_name}{' '}
-                  {formatCurrency(settlement.myPaidTotal)} / {partner?.display_name ?? '相手'}{' '}
-                  {formatCurrency(settlement.partnerPaidTotal)}）
-                </p>
-              </>
+            {settlement.transfers.length === 0 ? (
+              <p className="text-[15px] font-medium text-[#1C1C1E]">未精算の立替はありません</p>
             ) : (
-              <p className="text-[15px] font-medium text-[#1C1C1E]">精算差額はありません</p>
+              <div className="space-y-2">
+                {settlement.transfers.map((tr) => (
+                  <div
+                    key={`${tr.from}-${tr.to}`}
+                    className="flex items-baseline justify-between"
+                  >
+                    <span className="text-[15px] text-[#636366]">
+                      {PARTY_LABELS[tr.from]} → {PARTY_LABELS[tr.to]}
+                    </span>
+                    <span className="text-[22px] font-bold tabular-nums text-[#1C1C1E]">
+                      {formatCurrency(tr.amount)}
+                    </span>
+                  </div>
+                ))}
+                <p className="pt-1 text-[12px] text-[#8E8E93]">
+                  対象: 未精算の立替 {settlement.unsettledCount}件
+                </p>
+              </div>
             )}
           </div>
 
@@ -778,7 +813,7 @@ export function FinanceView() {
                   type="text"
                   value={settleNote}
                   onChange={(e) => setSettleNote(e.target.value)}
-                  placeholder="メモ（例: 12月分送金）"
+                  placeholder="メモ（例: 12月分精算）"
                   className="w-full px-4 py-3 text-[14px] outline-none"
                 />
                 <label
@@ -814,19 +849,23 @@ export function FinanceView() {
                 {settlements.map((s, idx) => (
                   <div
                     key={s.id}
-                    className={`flex items-center justify-between px-4 py-3 ${
+                    className={`flex items-center justify-between gap-2 px-4 py-3 ${
                       idx > 0 ? 'border-t border-[#E5E5EA]' : ''
                     }`}
                   >
-                    <div>
-                      <p className="text-[14px] font-medium text-[#1C1C1E]">
-                        {findUserName(s.from_user_id)} → {findUserName(s.to_user_id)}
+                    <div className="min-w-0">
+                      <p className="truncate text-[14px] font-medium text-[#1C1C1E]">
+                        {s.transfers.length > 0
+                          ? s.transfers
+                              .map((tr) => `${PARTY_LABELS[tr.from]}→${PARTY_LABELS[tr.to]}`)
+                              .join(' / ')
+                          : '立替精算'}
                       </p>
                       <p className="text-[12px] text-[#8E8E93]">
                         {new Date(s.settled_at).toLocaleDateString('ja-JP')} · {s.transaction_count}件
                       </p>
                     </div>
-                    <span className="text-[15px] font-semibold tabular-nums text-[#1C1C1E]">
+                    <span className="shrink-0 text-[15px] font-semibold tabular-nums text-[#1C1C1E]">
                       {formatCurrency(s.amount)}
                     </span>
                   </div>

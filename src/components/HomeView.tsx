@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Bell, Check, ChevronRight } from 'lucide-react';
+import { Bell, Check, ChevronRight, Lock } from 'lucide-react';
 import {
   addDays,
   doesEventOccurOnDate,
@@ -10,7 +10,7 @@ import {
 } from '../lib/date';
 import { calculateSettlement } from '../lib/settlement';
 import { useApp } from '../store/AppContext';
-import type { TabId } from '../types/models';
+import { PARTY_LABELS, type TabId } from '../types/models';
 import { BottomSheet } from './BottomSheet';
 
 const RETURN_PRESETS = ['18:00頃', '19:00頃', '20:00頃', '21:30以降', '在宅'];
@@ -68,10 +68,7 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
     [tasks, soonLimit],
   );
 
-  const settlement = useMemo(
-    () => calculateSettlement(transactions, currentUser, partner),
-    [transactions, currentUser, partner],
-  );
+  const settlement = useMemo(() => calculateSettlement(transactions), [transactions]);
 
   const provisionalCount = useMemo(
     () => transactions.filter((t) => t.status === 'provisional').length,
@@ -106,7 +103,7 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
 
   return (
     <div className="space-y-5 px-4 pt-1 pb-8">
-      {/* Sub-header: Date + subtle notify link */}
+      {/* Sub-header */}
       <div className="flex items-center justify-between px-0.5">
         <p className="text-[13px] font-medium text-[#8E8E93]">{formatJapaneseDate(today)}</p>
         <button
@@ -119,10 +116,9 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
         </button>
       </div>
 
-      {/* Section 1: Quick Status (iOS Inset Grouped List) */}
+      {/* Section 1: Quick Status */}
       <section>
         <div className="overflow-hidden rounded-2xl bg-white">
-          {/* My row (interactive) */}
           <div className="flex items-center justify-between gap-2 px-4 py-3">
             <div className="flex items-center gap-2.5">
               <span
@@ -164,7 +160,6 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
             </div>
           </div>
 
-          {/* Partner row */}
           {partner && (
             <div className="flex items-center justify-between border-t border-[#E5E5EA] px-4 py-3">
               <div className="flex items-center gap-2.5">
@@ -207,30 +202,41 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
           {todayEvents.length === 0 ? (
             <p className="px-4 py-4 text-[14px] text-[#8E8E93]">予定はありません</p>
           ) : (
-            todayEvents.map((ev, idx) => (
-              <button
-                key={ev.id}
-                type="button"
-                onClick={() => onNavigate('calendar')}
-                className={`flex w-full items-center gap-3 px-4 py-3 text-left transition active:bg-[#F2F2F7] ${
-                  idx > 0 ? 'border-t border-[#E5E5EA]' : ''
-                }`}
-              >
-                <span className={`h-8 w-[3px] shrink-0 rounded-full ${ownerLineColor(ev.owner_type)}`} />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[15px] font-medium text-[#1C1C1E]">{ev.title}</p>
-                  <p className="mt-0.5 text-[12px] text-[#8E8E93]">
-                    {formatTimeRange(ev.start_at, ev.end_at, ev.is_all_day)}
-                  </p>
-                </div>
-                <ChevronRight className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
-              </button>
-            ))
+            todayEvents.map((ev, idx) => {
+              const hiddenGoogle = ev.source === 'google' && !ev.is_details_revealed;
+              return (
+                <button
+                  key={ev.id}
+                  type="button"
+                  onClick={() => onNavigate('calendar')}
+                  className={`flex w-full items-center gap-3 px-4 py-3 text-left transition active:bg-[#F2F2F7] ${
+                    idx > 0 ? 'border-t border-[#E5E5EA]' : ''
+                  }`}
+                >
+                  {hiddenGoogle ? (
+                    <Lock className="h-4 w-4 shrink-0 text-[#8E8E93]" />
+                  ) : (
+                    <span
+                      className={`h-8 w-[3px] shrink-0 rounded-full ${ownerLineColor(ev.owner_type)}`}
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[15px] font-medium text-[#1C1C1E]">
+                      {hiddenGoogle ? 'Googleの予定' : ev.title}
+                    </p>
+                    <p className="mt-0.5 text-[12px] text-[#8E8E93]">
+                      {formatTimeRange(ev.start_at, ev.end_at, ev.is_all_day)}
+                    </p>
+                  </div>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
+                </button>
+              );
+            })
           )}
         </div>
       </section>
 
-      {/* Section 3: Shopping & Upcoming (iOS Reminders style) */}
+      {/* Section 3: Shopping & Upcoming */}
       <section>
         <div className="mb-1.5 flex items-center justify-between px-1">
           <h2 className="text-[13px] font-semibold text-[#8E8E93]">買い物・期限間近</h2>
@@ -289,10 +295,10 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
         </div>
       </section>
 
-      {/* Section 4: Settlement Single Clean Row */}
+      {/* Section 4: Settlement (Husband / Wife / House) */}
       <section>
         <div className="mb-1.5 flex items-center justify-between px-1">
-          <h2 className="text-[13px] font-semibold text-[#8E8E93]">今月の立替精算</h2>
+          <h2 className="text-[13px] font-semibold text-[#8E8E93]">未精算の立替</h2>
           {provisionalCount > 0 && (
             <span className="text-[12px] text-[#8E8E93]">仮計上 {provisionalCount}件</span>
           )}
@@ -301,26 +307,28 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
         <button
           type="button"
           onClick={() => onNavigate('finance')}
-          className="flex w-full items-center justify-between rounded-2xl bg-white px-4 py-3.5 text-left transition active:bg-[#F2F2F7]"
+          className="flex w-full items-center justify-between gap-3 rounded-2xl bg-white px-4 py-3.5 text-left transition active:bg-[#F2F2F7]"
         >
-          <div>
-            {settlement.amount > 0 && settlement.fromUser && settlement.toUser ? (
-              <>
-                <p className="text-[13px] text-[#8E8E93]">
-                  {settlement.fromUser.display_name} → {settlement.toUser.display_name}
-                </p>
-                <p className="mt-0.5 text-[22px] font-bold tracking-tight tabular-nums text-[#1C1C1E]">
-                  {formatCurrency(settlement.amount)}
-                </p>
-              </>
+          <div className="min-w-0 flex-1 space-y-1">
+            {settlement.transfers.length === 0 ? (
+              <p className="text-[15px] font-medium text-[#1C1C1E]">未精算の立替はありません</p>
             ) : (
-              <>
-                <p className="text-[13px] text-[#8E8E93]">未精算バランス</p>
-                <p className="mt-0.5 text-[18px] font-semibold text-[#1C1C1E]">差額なし</p>
-              </>
+              settlement.transfers.map((tr) => (
+                <div
+                  key={`${tr.from}-${tr.to}`}
+                  className="flex items-baseline justify-between gap-2"
+                >
+                  <span className="text-[14px] text-[#636366]">
+                    {PARTY_LABELS[tr.from]} → {PARTY_LABELS[tr.to]}
+                  </span>
+                  <span className="text-[18px] font-bold tabular-nums text-[#1C1C1E]">
+                    {formatCurrency(tr.amount)}
+                  </span>
+                </div>
+              ))
             )}
           </div>
-          <ChevronRight className="h-5 w-5 text-[#C7C7CC]" />
+          <ChevronRight className="h-5 w-5 shrink-0 text-[#C7C7CC]" />
         </button>
       </section>
 

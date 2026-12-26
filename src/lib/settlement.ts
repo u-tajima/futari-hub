@@ -1,98 +1,78 @@
-import type { AppUser, Transaction } from '../types/models';
+import type { PartyId, SettlementTransfer, Transaction } from '../types/models';
 
 export interface SettlementSummary {
-  fromUser: AppUser | null;
-  toUser: AppUser | null;
-  amount: number;
+  transfers: SettlementTransfer[];
+  totalAmount: number;
   unsettledCount: number;
   unsettledTransactionIds: string[];
-  myPaidTotal: number;
-  partnerPaidTotal: number;
   sharedTotalThisMonth: number;
 }
 
+const PAIRS: [PartyId, PartyId][] = [
+  ['house', 'husband'],
+  ['house', 'wife'],
+  ['wife', 'husband'],
+];
+
 /**
- * 未精算の立替（payer_type === 'user' && !is_settled）を集計し、
- * 「誰から誰へ いくら精算すれば0になるか」を算出する。
- *
- * split_ratio_me は「支払った本人(paid_by)の負担割合 (0..100)」として扱う。
- * 例: ハルトが 4,000円 支払い、負担割合 50% の場合、
- * パートナーの負担分 2,000円 が「パートナー -> ハルト」への債務となる。
+ * 夫・妻・家の3者間で未精算の立替（payer_party !== bearer_party && !is_settled）を集計する。
+ * 例: 立替元=夫, 立替先=家, 3,600円 -> 家から夫へ 3,600円 の精算が必要。
+ * 同一ペア間の逆方向立替は自動相殺する。
  */
-export function calculateSettlement(
-  transactions: Transaction[],
-  currentUser: AppUser,
-  partner: AppUser | null,
-): SettlementSummary {
+export function calculateSettlement(transactions: Transaction[]): SettlementSummary {
   const now = new Date();
   const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
   let sharedTotalThisMonth = 0;
-  let myPaidTotal = 0;
-  let partnerPaidTotal = 0;
-  let netOwedToCurrentUser = 0; // 正なら partner -> currentUser、負なら currentUser -> partner
   const unsettledTransactionIds: string[] = [];
 
+  // net["from->to"] 形式で各ペアの純額を管理
+  const pairNet = new Map<string, number>();
+
   for (const tx of transactions) {
-    if (tx.date.startsWith(currentMonthPrefix)) {
-      if (tx.payer_type === 'shared_account') {
-        sharedTotalThisMonth += tx.amount;
-      }
+    if (tx.date.startsWith(currentMonthPrefix) && tx.bearer_party === 'house') {
+      sharedTotalThisMonth += tx.amount;
     }
 
-    if (tx.payer_type !== 'user' || tx.is_settled || !tx.paid_by) {
+    if (tx.is_settled || tx.payer_party === tx.bearer_party) {
       continue;
     }
 
     unsettledTransactionIds.push(tx.id);
-    const payerShareRatio = Math.max(0, Math.min(100, tx.split_ratio_me)) / 100;
-    const otherShareAmount = tx.amount * (1 - payerShareRatio);
+    // 立替先(bearer) が 立替元(payer) へ支払う義務がある
+    const debtor = tx.bearer_party;
+    const creditor = tx.payer_party;
 
-    if (tx.paid_by === currentUser.id) {
-      myPaidTotal += tx.amount;
-      netOwedToCurrentUser += otherShareAmount;
-    } else if (partner && tx.paid_by === partner.id) {
-      partnerPaidTotal += tx.amount;
-      netOwedToCurrentUser -= otherShareAmount;
+    for (const [a, b] of PAIRS) {
+      const key = `${a}->${b}`;
+      if (debtor === a && creditor === b) {
+        pairNet.set(key, (pairNet.get(key) ?? 0) + tx.amount);
+        break;
+      }
+      if (debtor === b && creditor === a) {
+        pairNet.set(key, (pairNet.get(key) ?? 0) - tx.amount);
+        break;
+      }
     }
   }
 
-  const rounded = Math.round(netOwedToCurrentUser);
-
-  if (!partner || rounded === 0) {
-    return {
-      fromUser: null,
-      toUser: null,
-      amount: 0,
-      unsettledCount: unsettledTransactionIds.length,
-      unsettledTransactionIds,
-      myPaidTotal,
-      partnerPaidTotal,
-      sharedTotalThisMonth,
-    };
+  const transfers: SettlementTransfer[] = [];
+  for (const [a, b] of PAIRS) {
+    const net = Math.round(pairNet.get(`${a}->${b}`) ?? 0);
+    if (net > 0) {
+      transfers.push({ from: a, to: b, amount: net });
+    } else if (net < 0) {
+      transfers.push({ from: b, to: a, amount: Math.abs(net) });
+    }
   }
 
-  if (rounded > 0) {
-    return {
-      fromUser: partner,
-      toUser: currentUser,
-      amount: rounded,
-      unsettledCount: unsettledTransactionIds.length,
-      unsettledTransactionIds,
-      myPaidTotal,
-      partnerPaidTotal,
-      sharedTotalThisMonth,
-    };
-  }
+  const totalAmount = transfers.reduce((sum, t) => sum + t.amount, 0);
 
   return {
-    fromUser: currentUser,
-    toUser: partner,
-    amount: Math.abs(rounded),
+    transfers,
+    totalAmount,
     unsettledCount: unsettledTransactionIds.length,
     unsettledTransactionIds,
-    myPaidTotal,
-    partnerPaidTotal,
     sharedTotalThisMonth,
   };
 }

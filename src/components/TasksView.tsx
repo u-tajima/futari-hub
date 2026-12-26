@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { getTodayKey } from '../lib/date';
 import { useApp } from '../store/AppContext';
-import type { SubTask, TaskListType, TaskRecurrence } from '../types/models';
+import type { SubTask, TaskRecurrence } from '../types/models';
 import { BottomSheet } from './BottomSheet';
 
 const RECURRENCE_LABELS: Record<TaskRecurrence, string> = {
@@ -41,12 +41,11 @@ export function TasksView() {
     sendPartnerNotification,
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<TaskListType>('shopping');
   const [quickShopTitle, setQuickShopTitle] = useState('');
   const [historyExpanded, setHistoryExpanded] = useState(false);
-  const [sheetOpen, setSheetOpen] = useState(false);
 
-  // Modal fields for Routine / Project
+  // Add sheet for routine or project (no tabs!)
+  const [creatingType, setCreatingType] = useState<'routine' | 'project' | null>(null);
   const [title, setTitle] = useState('');
   const [assigneeId, setAssigneeId] = useState<string>('');
   const [dueDate, setDueDate] = useState(getTodayKey());
@@ -63,18 +62,18 @@ export function TasksView() {
     () => tasks.filter((t) => t.list_type === 'shopping' && t.is_completed),
     [tasks],
   );
-  const routines = useMemo(
-    () =>
-      tasks
-        .filter((t) => t.list_type === 'routine')
-        .sort((a, b) => (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999')),
-    [tasks],
-  );
   const projects = useMemo(
     () =>
       tasks
         .filter((t) => t.list_type === 'project')
         .sort((a, b) => Number(a.is_completed) - Number(b.is_completed)),
+    [tasks],
+  );
+  const routines = useMemo(
+    () =>
+      tasks
+        .filter((t) => t.list_type === 'routine')
+        .sort((a, b) => (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999')),
     [tasks],
   );
 
@@ -90,22 +89,22 @@ export function TasksView() {
     setQuickShopTitle('');
   };
 
-  const openNewTaskSheet = () => {
+  const openCreateSheet = (type: 'routine' | 'project') => {
+    setCreatingType(type);
     setTitle('');
     setAssigneeId('');
     setDueDate(getTodayKey());
-    setRecurrence(activeTab === 'routine' ? 'weekly' : 'none');
+    setRecurrence(type === 'routine' ? 'weekly' : 'none');
     setUrl('');
     setMemo('');
     setSubtaskText('');
-    setSheetOpen(true);
   };
 
   const handleCreateTask = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (!creatingType || !title.trim()) return;
     const subtasks: SubTask[] =
-      activeTab === 'project'
+      creatingType === 'project'
         ? subtaskText
             .split('\n')
             .map((line) => line.trim())
@@ -114,16 +113,16 @@ export function TasksView() {
         : [];
 
     addTask({
-      list_type: activeTab,
+      list_type: creatingType,
       title: title.trim(),
       assignee_id: assigneeId || null,
       due_date: dueDate || null,
-      recurrence_rule: activeTab === 'routine' ? recurrence : 'none',
+      recurrence_rule: creatingType === 'routine' ? recurrence : 'none',
       subtasks,
       url: url.trim() || null,
       memo: memo.trim() || null,
     });
-    setSheetOpen(false);
+    setCreatingType(null);
   };
 
   const handleNotifyShopping = () => {
@@ -136,114 +135,85 @@ export function TasksView() {
   };
 
   return (
-    <div className="space-y-4 px-4 pt-1 pb-8">
-      {/* Standard iOS Segmented Control */}
-      <div className="grid grid-cols-3 rounded-xl bg-black/6 p-0.5 text-[13px] font-medium">
-        {(
-          [
-            { id: 'shopping', label: '買い物' },
-            { id: 'routine', label: '家事' },
-            { id: 'project', label: '手続き' },
-          ] as const
-        ).map(({ id, label }) => (
+    <div className="space-y-6 px-4 pt-1 pb-8">
+      {/* SECTION 1: Shopping (always visible, no tab switching) */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="text-[13px] font-semibold text-[#8E8E93]">
+            買い物 ({shoppingActive.length})
+          </h2>
           <button
-            key={id}
             type="button"
-            onClick={() => setActiveTab(id)}
-            className={`rounded-[9px] py-1.5 transition ${
-              activeTab === id
-                ? 'bg-white font-semibold text-[#1C1C1E] shadow-2xs'
-                : 'text-[#8E8E93]'
-            }`}
+            onClick={handleNotifyShopping}
+            className="inline-flex items-center gap-1 text-[13px] font-medium text-[#0F766E] active:opacity-60"
           >
-            {label}
+            <Bell className="h-3.5 w-3.5" />
+            通知
           </button>
-        ))}
-      </div>
+        </div>
 
-      {/* TAB 1: SHOPPING (iOS Reminders native inline add) */}
-      {activeTab === 'shopping' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[13px] font-semibold text-[#8E8E93]">
-              買うもの ({shoppingActive.length})
-            </span>
-            <button
-              type="button"
-              onClick={handleNotifyShopping}
-              className="inline-flex items-center gap-1 text-[13px] font-medium text-[#0F766E] active:opacity-60"
-            >
-              <Bell className="h-3.5 w-3.5" />
-              LINE通知
-            </button>
-          </div>
-
-          <section className="overflow-hidden rounded-2xl bg-white">
-            {shoppingActive.map((item, idx) => (
-              <div
-                key={item.id}
-                className={`flex items-center gap-3 px-4 py-3 ${
-                  idx > 0 ? 'border-t border-[#E5E5EA]' : ''
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => toggleTaskComplete(item.id)}
-                  aria-label={`${item.title}を完了にする`}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-[1.5px] border-[#C7C7CC] text-transparent transition active:border-[#0F766E]"
-                >
-                  <Check className="h-3 w-3" />
-                </button>
-                <div className="min-w-0 flex-1">
-                  <p className="text-[15px] text-[#1C1C1E]">{item.title}</p>
-                  {item.memo && <p className="text-[12px] text-[#8E8E93]">{item.memo}</p>}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => deleteTask(item.id)}
-                  aria-label="削除"
-                  className="p-1 text-[#C7C7CC] hover:text-[#D9534F]"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-            ))}
-
-            {/* Inline Quick-Add Row (Reminders Style) */}
-            <form
-              onSubmit={handleQuickAddShopping}
-              className={`flex items-center gap-3 px-4 py-2.5 ${
-                shoppingActive.length > 0 ? 'border-t border-[#E5E5EA]' : ''
+        <div className="overflow-hidden rounded-2xl bg-white">
+          {shoppingActive.map((item, idx) => (
+            <div
+              key={item.id}
+              className={`flex items-center gap-3 px-4 py-3 ${
+                idx > 0 ? 'border-t border-[#E5E5EA]' : ''
               }`}
             >
-              <Plus className="h-5 w-5 shrink-0 text-[#0F766E]" />
-              <input
-                id="quick-shopping-input"
-                name="quickShoppingTitle"
-                type="text"
-                value={quickShopTitle}
-                onChange={(e) => setQuickShopTitle(e.target.value)}
-                placeholder="アイテムを追加..."
-                className="min-w-0 flex-1 py-1 text-[15px] outline-none placeholder:text-[#AEAEB2]"
-              />
-              {quickShopTitle.trim() && (
-                <button
-                  type="submit"
-                  className="text-[14px] font-semibold text-[#0F766E]"
-                >
-                  追加
-                </button>
-              )}
-            </form>
-          </section>
+              <button
+                type="button"
+                onClick={() => toggleTaskComplete(item.id)}
+                aria-label={`${item.title}を完了にする`}
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-[1.5px] border-[#C7C7CC] text-transparent transition active:border-[#0F766E]"
+              >
+                <Check className="h-3 w-3" />
+              </button>
+              <div className="min-w-0 flex-1">
+                <p className="text-[15px] text-[#1C1C1E]">{item.title}</p>
+                {item.memo && <p className="text-[12px] text-[#8E8E93]">{item.memo}</p>}
+              </div>
+              <button
+                type="button"
+                onClick={() => deleteTask(item.id)}
+                aria-label="削除"
+                className="p-1 text-[#C7C7CC] hover:text-[#D9534F]"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
+          ))}
 
-          {/* Collapsible History */}
+          {/* Inline Add Row */}
+          <form
+            onSubmit={handleQuickAddShopping}
+            className={`flex items-center gap-3 px-4 py-2.5 ${
+              shoppingActive.length > 0 ? 'border-t border-[#E5E5EA]' : ''
+            }`}
+          >
+            <Plus className="h-5 w-5 shrink-0 text-[#0F766E]" />
+            <input
+              id="quick-shopping-input"
+              name="quickShoppingTitle"
+              type="text"
+              value={quickShopTitle}
+              onChange={(e) => setQuickShopTitle(e.target.value)}
+              placeholder="買うものを追加..."
+              className="min-w-0 flex-1 py-1 text-[15px] outline-none placeholder:text-[#AEAEB2]"
+            />
+            {quickShopTitle.trim() && (
+              <button type="submit" className="text-[14px] font-semibold text-[#0F766E]">
+                追加
+              </button>
+            )}
+          </form>
+
+          {/* Collapsible Shopping History inside same block */}
           {shoppingHistory.length > 0 && (
-            <section className="overflow-hidden rounded-2xl bg-white">
+            <div className="border-t border-[#E5E5EA]">
               <button
                 type="button"
                 onClick={() => setHistoryExpanded((v) => !v)}
-                className="flex w-full items-center justify-between px-4 py-3 text-[13px] font-medium text-[#8E8E93]"
+                className="flex w-full items-center justify-between px-4 py-2.5 text-[12px] font-medium text-[#8E8E93]"
               >
                 <span>購入履歴 ({shoppingHistory.length})</span>
                 {historyExpanded ? (
@@ -259,7 +229,7 @@ export function TasksView() {
                     key={item.id}
                     type="button"
                     onClick={() => reviveShoppingTask(item.id)}
-                    className="flex w-full items-center justify-between border-t border-[#E5E5EA] px-4 py-3 text-left transition active:bg-[#F2F2F7]"
+                    className="flex w-full items-center justify-between border-t border-[#F2F2F7] px-4 py-2.5 text-left transition active:bg-[#F2F2F7]"
                   >
                     <span className="text-[14px] text-[#8E8E93]">{item.title}</span>
                     <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0F766E]">
@@ -268,93 +238,36 @@ export function TasksView() {
                     </span>
                   </button>
                 ))}
-            </section>
+            </div>
           )}
         </div>
-      )}
+      </section>
 
-      {/* TAB 2: ROUTINE CHORES */}
-      {activeTab === 'routine' && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[13px] font-semibold text-[#8E8E93]">ルーティン家事</span>
-            <button
-              type="button"
-              onClick={openNewTaskSheet}
-              className="text-[13px] font-medium text-[#0F766E]"
-            >
-              + 追加
-            </button>
-          </div>
-
-          <section className="overflow-hidden rounded-2xl bg-white">
-            {routines.length === 0 ? (
-              <p className="px-4 py-5 text-[14px] text-[#8E8E93]">家事はありません</p>
-            ) : (
-              routines.map((task, idx) => {
-                const lastDate = task.completed_at
-                  ? new Date(task.completed_at).toLocaleDateString('ja-JP', {
-                      month: 'numeric',
-                      day: 'numeric',
-                    })
-                  : null;
-                return (
-                  <div
-                    key={task.id}
-                    className={`flex items-center justify-between gap-3 px-4 py-3.5 ${
-                      idx > 0 ? 'border-t border-[#E5E5EA]' : ''
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[15px] font-medium text-[#1C1C1E]">{task.title}</p>
-                      <p className="mt-0.5 text-[12px] text-[#8E8E93]">
-                        {RECURRENCE_LABELS[task.recurrence_rule]} · {findUserName(task.assignee_id)}
-                        {task.due_date ? ` · 次回 ${shortDate(task.due_date)}` : ''}
-                      </p>
-                      {lastDate && (
-                        <p className="mt-0.5 text-[11px] text-[#AEAEB2]">
-                          前回: {findUserName(task.completed_by)} ({lastDate})
-                        </p>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => toggleTaskComplete(task.id)}
-                      className="shrink-0 rounded-full bg-[#F2F2F7] px-3 py-1.5 text-[12px] font-semibold text-[#0F766E] transition active:scale-95"
-                    >
-                      完了
-                    </button>
-                  </div>
-                );
-              })
-            )}
-          </section>
+      {/* SECTION 2: Projects / Procedures */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="text-[13px] font-semibold text-[#8E8E93]">手続き・やること</h2>
+          <button
+            type="button"
+            onClick={() => openCreateSheet('project')}
+            className="text-[13px] font-medium text-[#0F766E]"
+          >
+            + 追加
+          </button>
         </div>
-      )}
 
-      {/* TAB 3: PROJECTS / PROCEDURES */}
-      {activeTab === 'project' && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[13px] font-semibold text-[#8E8E93]">手続き・プロジェクト</span>
-            <button
-              type="button"
-              onClick={openNewTaskSheet}
-              className="text-[13px] font-medium text-[#0F766E]"
-            >
-              + 追加
-            </button>
-          </div>
-
-          <div className="space-y-3">
-            {projects.map((task) => {
+        <div className="overflow-hidden rounded-2xl bg-white">
+          {projects.length === 0 ? (
+            <p className="px-4 py-4 text-[14px] text-[#8E8E93]">手続きはありません</p>
+          ) : (
+            projects.map((task, idx) => {
               const doneSubs = task.subtasks.filter((s) => s.done).length;
               return (
-                <section
+                <div
                   key={task.id}
-                  className={`overflow-hidden rounded-2xl bg-white px-4 py-3.5 transition ${
-                    task.is_completed ? 'opacity-55' : ''
-                  }`}
+                  className={`px-4 py-3.5 transition ${
+                    idx > 0 ? 'border-t border-[#E5E5EA]' : ''
+                  } ${task.is_completed ? 'opacity-50' : ''}`}
                 >
                   <div className="flex items-start gap-3">
                     <button
@@ -389,20 +302,16 @@ export function TasksView() {
                       <p className="mt-0.5 text-[12px] text-[#8E8E93]">
                         担当: {findUserName(task.assignee_id)}
                         {task.subtasks.length > 0
-                          ? ` · ${doneSubs}/${task.subtasks.length} 完了`
+                          ? ` · ${doneSubs}/${task.subtasks.length}`
                           : ''}
                       </p>
-
-                      {task.memo && (
-                        <p className="mt-1 text-[12px] text-[#636366]">{task.memo}</p>
-                      )}
 
                       {task.url && (
                         <a
                           href={task.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="mt-1.5 inline-flex items-center gap-1 text-[12px] font-medium text-[#0F766E]"
+                          className="mt-1 inline-flex items-center gap-1 text-[12px] font-medium text-[#0F766E]"
                         >
                           <ExternalLink className="h-3 w-3" />
                           リンクを開く
@@ -410,13 +319,13 @@ export function TasksView() {
                       )}
 
                       {task.subtasks.length > 0 && (
-                        <div className="mt-3 space-y-2 border-t border-[#E5E5EA] pt-2.5">
+                        <div className="mt-2.5 space-y-1.5 border-t border-[#F2F2F7] pt-2">
                           {task.subtasks.map((st) => (
                             <button
                               key={st.id}
                               type="button"
                               onClick={() => toggleSubtask(task.id, st.id)}
-                              className="flex w-full items-center gap-2.5 text-left text-[13px]"
+                              className="flex w-full items-center gap-2 text-left text-[13px]"
                             >
                               <span
                                 className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
@@ -449,18 +358,71 @@ export function TasksView() {
                       <Trash2 className="h-4 w-4" />
                     </button>
                   </div>
-                </section>
+                </div>
               );
-            })}
-          </div>
+            })
+          )}
         </div>
-      )}
+      </section>
+
+      {/* SECTION 3: Routine Chores */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="text-[13px] font-semibold text-[#8E8E93]">ルーティン家事</h2>
+          <button
+            type="button"
+            onClick={() => openCreateSheet('routine')}
+            className="text-[13px] font-medium text-[#0F766E]"
+          >
+            + 追加
+          </button>
+        </div>
+
+        <div className="overflow-hidden rounded-2xl bg-white">
+          {routines.length === 0 ? (
+            <p className="px-4 py-4 text-[14px] text-[#8E8E93]">家事はありません</p>
+          ) : (
+            routines.map((task, idx) => {
+              const lastDate = task.completed_at
+                ? new Date(task.completed_at).toLocaleDateString('ja-JP', {
+                    month: 'numeric',
+                    day: 'numeric',
+                  })
+                : null;
+              return (
+                <div
+                  key={task.id}
+                  className={`flex items-center justify-between gap-3 px-4 py-3 ${
+                    idx > 0 ? 'border-t border-[#E5E5EA]' : ''
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[15px] font-medium text-[#1C1C1E]">{task.title}</p>
+                    <p className="mt-0.5 text-[12px] text-[#8E8E93]">
+                      {RECURRENCE_LABELS[task.recurrence_rule]} · {findUserName(task.assignee_id)}
+                      {task.due_date ? ` · 次回 ${shortDate(task.due_date)}` : ''}
+                      {lastDate ? ` · 前回 ${findUserName(task.completed_by)} (${lastDate})` : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleTaskComplete(task.id)}
+                    className="shrink-0 rounded-full bg-[#F2F2F7] px-3 py-1.5 text-[12px] font-semibold text-[#0F766E] transition active:scale-95"
+                  >
+                    完了
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
 
       {/* New Routine / Project Sheet */}
       <BottomSheet
-        open={sheetOpen}
-        onClose={() => setSheetOpen(false)}
-        title={activeTab === 'routine' ? '家事を追加' : '手続きを追加'}
+        open={creatingType !== null}
+        onClose={() => setCreatingType(null)}
+        title={creatingType === 'routine' ? '家事を追加' : '手続きを追加'}
         footer={
           <button
             type="submit"
@@ -479,7 +441,9 @@ export function TasksView() {
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder={activeTab === 'routine' ? '例: エアコンフィルター掃除' : '例: 住民票の手続き'}
+              placeholder={
+                creatingType === 'routine' ? '例: エアコンフィルター掃除' : '例: 住民票の手続き'
+              }
               className="w-full px-4 py-3 text-[15px] outline-none"
               required
             />
@@ -512,7 +476,7 @@ export function TasksView() {
                 className="rounded-lg bg-[#F2F2F7] px-2.5 py-1 text-[14px] outline-none"
               />
             </div>
-            {activeTab === 'routine' && (
+            {creatingType === 'routine' && (
               <div className="flex items-center justify-between border-t border-[#E5E5EA] px-4 py-2.5 text-[14px]">
                 <label htmlFor="task-rec" className="text-[#8E8E93]">
                   繰り返し
@@ -533,7 +497,7 @@ export function TasksView() {
             )}
           </div>
 
-          {activeTab === 'project' && (
+          {creatingType === 'project' && (
             <div className="overflow-hidden rounded-2xl bg-white">
               <textarea
                 id="task-sub"
@@ -541,7 +505,7 @@ export function TasksView() {
                 rows={3}
                 value={subtaskText}
                 onChange={(e) => setSubtaskText(e.target.value)}
-                placeholder={'サブタスク（1行につき1つ）'}
+                placeholder="サブタスク（1行につき1つ）"
                 className="w-full px-4 py-3 text-[14px] outline-none"
               />
               <input

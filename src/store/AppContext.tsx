@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { createInitialSeed, type PersistedState } from '../data/seed';
 import { addDays, getTodayKey } from '../lib/date';
+import type { ParsedGoogleEvent } from '../lib/icsParser';
 import { initLiffProfile, type LiffProfile } from '../lib/liff';
 import type { ReconcilePreviewItem } from '../lib/csvReconcile';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -19,6 +20,7 @@ import type {
   Household,
   NotificationLog,
   SettlementRecord,
+  SettlementTransfer,
   SharedAccountLink,
   SubTask,
   TaskItem,
@@ -27,7 +29,7 @@ import type {
   Transaction,
 } from '../types/models';
 
-const STORAGE_KEY = 'futari_hub_state_v1';
+const STORAGE_KEY = 'futari_hub_state_v2';
 
 interface AppContextValue {
   ready: boolean;
@@ -56,10 +58,14 @@ interface AppContextValue {
   // Quick Status
   updateDailyStatus: (patch: { dinner_needed?: boolean | null; return_time?: string | null }) => void;
 
-  // Calendar Events
+  // Calendar Events & Google Calendar Import
   addEvent: (event: Omit<CalendarEvent, 'id' | 'household_id' | 'created_by'>) => void;
   updateEvent: (id: string, patch: Partial<CalendarEvent>) => void;
   deleteEvent: (id: string) => void;
+  importGoogleEvents: (items: ParsedGoogleEvent[]) => number;
+  revealGoogleEvent: (id: string) => void;
+  hideGoogleEvent: (id: string) => void;
+  revealAllGoogleEvents: () => number;
 
   // Finance
   addTransaction: (
@@ -68,13 +74,14 @@ interface AppContextValue {
   updateTransaction: (id: string, patch: Partial<Transaction>) => void;
   deleteTransaction: (id: string) => void;
   executeSettlement: (params: {
-    fromUserId: string | null;
-    toUserId: string | null;
+    transfers: SettlementTransfer[];
     amount: number;
     transactionIds: string[];
     note?: string;
   }) => void;
-  applyCsvReconciliation: (items: ReconcilePreviewItem[]) => { updated: number; created: number; skipped: number };
+  applyCsvReconciliation: (
+    items: ReconcilePreviewItem[],
+  ) => { updated: number; created: number; skipped: number };
   simulateEmailAutoIngest: () => void;
   updateSharedLinks: (links: SharedAccountLink[]) => void;
   recordSharedBalance: (balance: number, note?: string) => void;
@@ -175,7 +182,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Supabase Realtime sync hook when backend is configured
   useEffect(() => {
     if (!supabase || !state.household?.id) return;
     const hhId = state.household.id;
@@ -242,7 +248,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         household: newHousehold,
         users: prev.users.map((u) => ({ ...u, household_id: newHousehold.id })),
       }));
-      showToast(`グループを作成しました（招待コード: ${code}）`);
+      showToast(`グループを作成しました（${code}）`);
     },
     [showToast],
   );
@@ -260,7 +266,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         },
         currentUserId: prev.currentUserId,
       }));
-      showToast('パートナーのグループに参加しました');
+      showToast('グループに参加しました');
       return true;
     },
     [showToast],
@@ -283,7 +289,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const resetDemoData = useCallback(() => {
     const fresh = createInitialSeed();
     setState(fresh);
-    showToast('デモデータを初期状態に戻しました');
+    showToast('デモデータを初期化しました');
   }, [showToast]);
 
   const updateDailyStatus = useCallback(
@@ -322,6 +328,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           id: makeId('ev'),
           household_id: prev.household.id,
           created_by: prev.currentUserId,
+          source: event.source ?? 'app',
+          is_details_revealed: event.is_details_revealed ?? true,
         };
         return { ...prev, events: [...prev.events, created] };
       });
@@ -351,6 +359,113 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [showToast],
   );
+
+  const importGoogleEvents = useCallback(
+    (items: ParsedGoogleEvent[]) => {
+      if (items.length === 0) return 0;
+      let addedCount = 0;
+
+      setState((prev) => {
+        if (!prev.household) return prev;
+        const existingSignatures = new Set(
+          prev.events
+            .filter((e) => e.source === 'google')
+            .map((e) => `${e.start_at}|${e.google_raw_title ?? e.title}`),
+        );
+
+        const created: CalendarEvent[] = [];
+        for (const item of items) {
+          const sig = `${item.startAt}|${item.title}`;
+          if (existingSignatures.has(sig)) continue;
+          existingSignatures.add(sig);
+          created.push({
+            id: makeId('ev-g'),
+            household_id: prev.household.id,
+            title: 'Googleの予定',
+            owner_type: 'me',
+            created_by: prev.currentUserId,
+            start_at: item.startAt,
+            end_at: item.endAt,
+            is_all_day: item.isAllDay,
+            recurrence_rule: 'none',
+            memo: null,
+            source: 'google',
+            google_raw_title: item.title,
+            google_raw_memo: item.memo,
+            is_details_revealed: false,
+          });
+        }
+        addedCount = created.length;
+        if (created.length === 0) return prev;
+        return { ...prev, events: [...prev.events, ...created] };
+      });
+
+      showToast(
+        addedCount > 0
+          ? `Googleカレンダーから${addedCount}件読み込みました（詳細非表示）`
+          : '新しいGoogle予定はありませんでした',
+      );
+      return addedCount;
+    },
+    [showToast],
+  );
+
+  const revealGoogleEvent = useCallback(
+    (id: string) => {
+      setState((prev) => ({
+        ...prev,
+        events: prev.events.map((e) => {
+          if (e.id !== id || e.source !== 'google') return e;
+          return {
+            ...e,
+            title: e.google_raw_title || e.title,
+            memo: e.google_raw_memo ?? e.memo,
+            is_details_revealed: true,
+          };
+        }),
+      }));
+      showToast('Googleの予定詳細を反映しました');
+    },
+    [showToast],
+  );
+
+  const hideGoogleEvent = useCallback(
+    (id: string) => {
+      setState((prev) => ({
+        ...prev,
+        events: prev.events.map((e) => {
+          if (e.id !== id || e.source !== 'google') return e;
+          return {
+            ...e,
+            title: 'Googleの予定',
+            memo: null,
+            is_details_revealed: false,
+          };
+        }),
+      }));
+      showToast('予定の詳細を非表示に戻しました');
+    },
+    [showToast],
+  );
+
+  const revealAllGoogleEvents = useCallback(() => {
+    let count = 0;
+    setState((prev) => ({
+      ...prev,
+      events: prev.events.map((e) => {
+        if (e.source !== 'google' || e.is_details_revealed) return e;
+        count += 1;
+        return {
+          ...e,
+          title: e.google_raw_title || e.title,
+          memo: e.google_raw_memo ?? e.memo,
+          is_details_revealed: true,
+        };
+      }),
+    }));
+    showToast(count > 0 ? `${count}件のGoogle予定詳細を反映しました` : '未反映のGoogle予定はありません');
+    return count;
+  }, [showToast]);
 
   const addTransaction = useCallback(
     (tx: Omit<Transaction, 'id' | 'household_id' | 'created_at' | 'updated_at'>) => {
@@ -398,8 +513,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const executeSettlement = useCallback(
     (params: {
-      fromUserId: string | null;
-      toUserId: string | null;
+      transfers: SettlementTransfer[];
       amount: number;
       transactionIds: string[];
       note?: string;
@@ -411,8 +525,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const record: SettlementRecord = {
           id: makeId('settle'),
           household_id: prev.household.id,
-          from_user_id: params.fromUserId,
-          to_user_id: params.toUserId,
+          from_user_id: null,
+          to_user_id: null,
+          transfers: params.transfers,
           amount: params.amount,
           transaction_count: params.transactionIds.length,
           note: params.note?.trim() || '立替精算',
@@ -451,7 +566,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (item.action === 'match' && item.matchedTransaction) {
             const idx = nextTransactions.findIndex((t) => t.id === item.matchedTransaction!.id);
             if (idx >= 0) {
-              // 仕様通り: merchant_name, date, status='confirmed', import_hash を更新し、memo と category は保持
               nextTransactions[idx] = {
                 ...nextTransactions[idx],
                 merchant_name: item.row.merchantName,
@@ -465,7 +579,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
             }
           }
 
-          // 新規登録
           nextTransactions.unshift({
             id: makeId('tx'),
             household_id: prev.household.id,
@@ -474,10 +587,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
             merchant_name: item.row.merchantName,
             category: '未分類',
             memo: null,
+            payer_party: 'house',
+            bearer_party: 'house',
             payer_type: 'shared_account',
             paid_by: null,
             split_ratio_me: 50,
-            is_settled: false,
+            is_settled: true,
             source: 'csv_import',
             status: 'confirmed',
             import_hash: item.row.importHash,
@@ -490,7 +605,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return { ...prev, transactions: nextTransactions };
       });
 
-      showToast(`CSV確定: 更新${updated}件 / 新規${created}件 / 重複スキップ${skipped}件`);
+      showToast(`CSV確定: 更新${updated}件 / 新規${created}件 / スキップ${skipped}件`);
       return { updated, created, skipped };
     },
     [showToast],
@@ -511,11 +626,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         amount,
         merchant_name: 'Visa加盟店',
         category: '未分類',
-        memo: '速報メール自動取込（GAS Webhook）',
+        memo: '速報メール自動取込',
+        payer_party: 'house',
+        bearer_party: 'house',
         payer_type: 'shared_account',
         paid_by: null,
         split_ratio_me: 50,
-        is_settled: false,
+        is_settled: true,
         source: 'email_auto',
         status: 'provisional',
         import_hash: null,
@@ -611,7 +728,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       tasks: prev.tasks.map((task) => {
         if (task.id !== id) return task;
         const nextCompleted = !task.is_completed;
-        // ルーティン家事の完了時は完了履歴を更新しつつ次回予定日を自動更新
         if (task.list_type === 'routine' && nextCompleted && task.recurrence_rule !== 'none') {
           return {
             ...task,
@@ -712,7 +828,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...prev,
         notificationLogs: [log, ...prev.notificationLogs].slice(0, 20),
       }));
-      showToast(`${targetName}さんへLINE通知を送信しました`);
+      showToast(`${targetName}へLINE通知を送信しました`);
     },
     [currentUser.display_name, partner?.display_name, partner?.line_user_id, showToast],
   );
@@ -742,6 +858,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     addEvent,
     updateEvent,
     deleteEvent,
+    importGoogleEvents,
+    revealGoogleEvent,
+    hideGoogleEvent,
+    revealAllGoogleEvents,
     addTransaction,
     updateTransaction,
     deleteTransaction,

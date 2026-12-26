@@ -2,11 +2,19 @@ export type TabId = 'home' | 'calendar' | 'finance' | 'tasks';
 
 export type OwnerType = 'me' | 'partner' | 'both';
 export type EventRecurrence = 'none' | 'weekly' | 'monthly' | 'yearly';
+export type EventSource = 'app' | 'google';
 export type TaskRecurrence = 'none' | 'daily' | 'weekly' | 'biweekly' | 'monthly';
 export type TaskListType = 'shopping' | 'routine' | 'project';
+export type PartyId = 'husband' | 'wife' | 'house';
 export type PayerType = 'user' | 'shared_account';
 export type TransactionSource = 'manual' | 'email_auto' | 'csv_import';
 export type TransactionStatus = 'provisional' | 'confirmed';
+
+export const PARTY_LABELS: Record<PartyId, string> = {
+  husband: '夫',
+  wife: '妻',
+  house: '家',
+};
 
 export interface SharedAccountLink {
   id: string;
@@ -38,6 +46,7 @@ export interface AppUser {
   household_id: string | null;
   line_user_id: string;
   display_name: string;
+  party_role: 'husband' | 'wife';
   avatar_url?: string | null;
   accent_color: string;
 }
@@ -53,6 +62,10 @@ export interface CalendarEvent {
   is_all_day: boolean;
   recurrence_rule: EventRecurrence;
   memo?: string | null;
+  source?: EventSource;
+  google_raw_title?: string | null;
+  google_raw_memo?: string | null;
+  is_details_revealed?: boolean;
 }
 
 export interface DailyStatus {
@@ -72,9 +85,11 @@ export interface Transaction {
   merchant_name: string | null;
   category: string;
   memo: string | null;
+  payer_party: PartyId; // 立替元（実際に払った人・口座: 夫 / 妻 / 家）
+  bearer_party: PartyId; // 立替先（本来負担すべき人・口座: 夫 / 妻 / 家）
   payer_type: PayerType;
-  paid_by: string | null; // user_id when payer_type === 'user'
-  split_ratio_me: number; // 支払者の負担割合 (0..100, デフォルト50)
+  paid_by: string | null;
+  split_ratio_me: number;
   is_settled: boolean;
   settled_at?: string | null;
   source: TransactionSource;
@@ -84,11 +99,18 @@ export interface Transaction {
   updated_at: string;
 }
 
+export interface SettlementTransfer {
+  from: PartyId;
+  to: PartyId;
+  amount: number;
+}
+
 export interface SettlementRecord {
   id: string;
   household_id: string;
   from_user_id: string | null;
   to_user_id: string | null;
+  transfers: SettlementTransfer[];
   amount: number;
   transaction_count: number;
   note: string | null;
@@ -106,7 +128,7 @@ export interface TaskItem {
   household_id: string;
   list_type: TaskListType;
   title: string;
-  assignee_id: string | null; // null = 未定/ふたり
+  assignee_id: string | null;
   due_date: string | null; // YYYY-MM-DD
   is_completed: boolean;
   completed_by: string | null;
