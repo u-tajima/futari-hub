@@ -1,0 +1,391 @@
+import { addDays, getTodayKey } from '../lib/date';
+import type {
+  AppUser,
+  CalendarEvent,
+  DailyStatus,
+  Household,
+  NotificationLog,
+  SettlementRecord,
+  TaskItem,
+  Transaction,
+} from '../types/models';
+
+export interface PersistedState {
+  household: Household | null;
+  users: AppUser[];
+  currentUserId: string;
+  events: CalendarEvent[];
+  dailyStatuses: DailyStatus[];
+  transactions: Transaction[];
+  settlements: SettlementRecord[];
+  tasks: TaskItem[];
+  notificationLogs: NotificationLog[];
+}
+
+export const DEMO_HOUSEHOLD_ID = 'hh-futari-001';
+export const DEMO_USER_ME_ID = 'user-haruto';
+export const DEMO_USER_PARTNER_ID = 'user-yui';
+
+export function createInitialSeed(): PersistedState {
+  const today = getTodayKey();
+  const nowIso = new Date().toISOString();
+  const currentMonth = today.slice(0, 7);
+
+  const household: Household = {
+    id: DEMO_HOUSEHOLD_ID,
+    name: 'ハルト & ユイの家',
+    invite_code: 'FTR-2026',
+    shared_account_links: [
+      {
+        id: 'link-sbi',
+        label: '共通口座 (住信SBI)',
+        institution: '住信SBIネット銀行',
+        url: 'https://www.netbk.co.jp/contents/',
+        kind: 'bank',
+      },
+      {
+        id: 'link-smbc',
+        label: '共通カード (Vpass)',
+        institution: '三井住友カード',
+        url: 'https://www.smbc-card.com/mem/index.jsp',
+        kind: 'card',
+      },
+    ],
+    shared_balance_snapshots: [
+      {
+        id: 'snap-1',
+        month: currentMonth,
+        balance: 348500,
+        recordedAt: `${today}T08:00:00+09:00`,
+        note: '家賃・光熱費引落後',
+      },
+    ],
+    created_at: nowIso,
+  };
+
+  const users: AppUser[] = [
+    {
+      id: DEMO_USER_ME_ID,
+      household_id: DEMO_HOUSEHOLD_ID,
+      line_user_id: 'U_DEMO_HARUTO',
+      display_name: 'ハルト',
+      accent_color: '#2E6F5E',
+    },
+    {
+      id: DEMO_USER_PARTNER_ID,
+      household_id: DEMO_HOUSEHOLD_ID,
+      line_user_id: 'U_DEMO_YUI',
+      display_name: 'ユイ',
+      accent_color: '#C96A42',
+    },
+  ];
+
+  const events: CalendarEvent[] = [
+    {
+      id: 'ev-1',
+      household_id: DEMO_HOUSEHOLD_ID,
+      title: '可燃ゴミ出し',
+      owner_type: 'me',
+      created_by: DEMO_USER_ME_ID,
+      start_at: `${today}T08:00:00+09:00`,
+      end_at: `${today}T08:30:00+09:00`,
+      is_all_day: false,
+      recurrence_rule: 'weekly',
+      memo: '玄関の段ボールも一緒にまとめる',
+    },
+    {
+      id: 'ev-2',
+      household_id: DEMO_HOUSEHOLD_ID,
+      title: 'ふたりでディナー予約',
+      owner_type: 'both',
+      created_by: DEMO_USER_PARTNER_ID,
+      start_at: `${today}T19:30:00+09:00`,
+      end_at: `${today}T21:30:00+09:00`,
+      is_all_day: false,
+      recurrence_rule: 'none',
+      memo: '駅南口のビストロ https://maps.google.com',
+    },
+    {
+      id: 'ev-3',
+      household_id: DEMO_HOUSEHOLD_ID,
+      title: '歯医者定期検診',
+      owner_type: 'partner',
+      created_by: DEMO_USER_PARTNER_ID,
+      start_at: `${addDays(today, 2)}T11:00:00+09:00`,
+      end_at: `${addDays(today, 2)}T12:00:00+09:00`,
+      is_all_day: false,
+      recurrence_rule: 'none',
+      memo: '診察券を忘れずに',
+    },
+    {
+      id: 'ev-4',
+      household_id: DEMO_HOUSEHOLD_ID,
+      title: '共通口座への定額振込',
+      owner_type: 'both',
+      created_by: DEMO_USER_ME_ID,
+      start_at: `${addDays(today, 5)}T09:00:00+09:00`,
+      end_at: null,
+      is_all_day: true,
+      recurrence_rule: 'monthly',
+      memo: '各自10万円ずつ',
+    },
+  ];
+
+  const dailyStatuses: DailyStatus[] = [
+    {
+      id: 'st-me',
+      household_id: DEMO_HOUSEHOLD_ID,
+      user_id: DEMO_USER_ME_ID,
+      target_date: today,
+      dinner_needed: true,
+      return_time: '19:00頃',
+    },
+    {
+      id: 'st-partner',
+      household_id: DEMO_HOUSEHOLD_ID,
+      user_id: DEMO_USER_PARTNER_ID,
+      target_date: today,
+      dinner_needed: true,
+      return_time: '18:30頃',
+    },
+  ];
+
+  const transactions: Transaction[] = [
+    {
+      id: 'tx-prov-1',
+      household_id: DEMO_HOUSEHOLD_ID,
+      date: addDays(today, -1),
+      amount: 4280,
+      merchant_name: 'Visa加盟店',
+      category: '食費',
+      memo: '週末の食材まとめ買い',
+      payer_type: 'shared_account',
+      paid_by: null,
+      split_ratio_me: 50,
+      is_settled: false,
+      source: 'email_auto',
+      status: 'provisional',
+      import_hash: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: 'tx-prov-2',
+      household_id: DEMO_HOUSEHOLD_ID,
+      date: addDays(today, -2),
+      amount: 6950,
+      merchant_name: 'Visa加盟店',
+      category: '日用品',
+      memo: '収納ケースとタオル',
+      payer_type: 'shared_account',
+      paid_by: null,
+      split_ratio_me: 50,
+      is_settled: false,
+      source: 'email_auto',
+      status: 'provisional',
+      import_hash: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: 'tx-adv-1',
+      household_id: DEMO_HOUSEHOLD_ID,
+      date: today,
+      amount: 3600,
+      merchant_name: 'ドラッグストア',
+      category: '日用品',
+      memo: '洗剤・シャンプー補充',
+      payer_type: 'user',
+      paid_by: DEMO_USER_ME_ID,
+      split_ratio_me: 50,
+      is_settled: false,
+      source: 'manual',
+      status: 'confirmed',
+      import_hash: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: 'tx-adv-2',
+      household_id: DEMO_HOUSEHOLD_ID,
+      date: addDays(today, -1),
+      amount: 1400,
+      merchant_name: 'ベーカリー',
+      category: '食費',
+      memo: '朝食用食パンとコーヒー豆',
+      payer_type: 'user',
+      paid_by: DEMO_USER_PARTNER_ID,
+      split_ratio_me: 50,
+      is_settled: false,
+      source: 'manual',
+      status: 'confirmed',
+      import_hash: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: 'tx-conf-1',
+      household_id: DEMO_HOUSEHOLD_ID,
+      date: addDays(today, -4),
+      amount: 9420,
+      merchant_name: '東京電力エナジーパートナー',
+      category: '光熱費',
+      memo: '今月分電気代',
+      payer_type: 'shared_account',
+      paid_by: null,
+      split_ratio_me: 50,
+      is_settled: true,
+      source: 'csv_import',
+      status: 'confirmed',
+      import_hash: `csv:smbc:${addDays(today, -4)}:9420:東京電力エナジーパートナー`,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+  ];
+
+  const settlements: SettlementRecord[] = [
+    {
+      id: 'settle-1',
+      household_id: DEMO_HOUSEHOLD_ID,
+      from_user_id: DEMO_USER_PARTNER_ID,
+      to_user_id: DEMO_USER_ME_ID,
+      amount: 4850,
+      transaction_count: 6,
+      note: '先月分の立替精算',
+      settled_at: `${addDays(today, -12)}T21:10:00+09:00`,
+    },
+  ];
+
+  const tasks: TaskItem[] = [
+    {
+      id: 'task-shop-1',
+      household_id: DEMO_HOUSEHOLD_ID,
+      list_type: 'shopping',
+      title: '牛乳（低温殺菌）',
+      assignee_id: null,
+      due_date: null,
+      is_completed: false,
+      completed_by: null,
+      completed_at: null,
+      recurrence_rule: 'none',
+      subtasks: [],
+      url: null,
+      memo: '2本あると安心',
+      created_at: nowIso,
+    },
+    {
+      id: 'task-shop-2',
+      household_id: DEMO_HOUSEHOLD_ID,
+      list_type: 'shopping',
+      title: 'キッチンペーパー',
+      assignee_id: null,
+      due_date: null,
+      is_completed: false,
+      completed_by: null,
+      completed_at: null,
+      recurrence_rule: 'none',
+      subtasks: [],
+      url: null,
+      memo: null,
+      created_at: nowIso,
+    },
+    {
+      id: 'task-shop-3',
+      household_id: DEMO_HOUSEHOLD_ID,
+      list_type: 'shopping',
+      title: 'オリーブオイル',
+      assignee_id: null,
+      due_date: null,
+      is_completed: true,
+      completed_by: DEMO_USER_PARTNER_ID,
+      completed_at: `${addDays(today, -3)}T17:30:00+09:00`,
+      recurrence_rule: 'none',
+      subtasks: [],
+      url: null,
+      memo: null,
+      created_at: nowIso,
+    },
+    {
+      id: 'task-routine-1',
+      household_id: DEMO_HOUSEHOLD_ID,
+      list_type: 'routine',
+      title: '洗濯槽クリーナー',
+      assignee_id: DEMO_USER_ME_ID,
+      due_date: addDays(today, 3),
+      is_completed: false,
+      completed_by: DEMO_USER_PARTNER_ID,
+      completed_at: `${addDays(today, -27)}T10:15:00+09:00`,
+      recurrence_rule: 'monthly',
+      subtasks: [],
+      url: null,
+      memo: '槽洗浄コース3時間',
+      created_at: nowIso,
+    },
+    {
+      id: 'task-routine-2',
+      household_id: DEMO_HOUSEHOLD_ID,
+      list_type: 'routine',
+      title: 'お風呂の排水口・防カビ',
+      assignee_id: DEMO_USER_PARTNER_ID,
+      due_date: addDays(today, 1),
+      is_completed: false,
+      completed_by: DEMO_USER_ME_ID,
+      completed_at: `${addDays(today, -6)}T20:40:00+09:00`,
+      recurrence_rule: 'weekly',
+      subtasks: [],
+      url: null,
+      memo: null,
+      created_at: nowIso,
+    },
+    {
+      id: 'task-proj-1',
+      household_id: DEMO_HOUSEHOLD_ID,
+      list_type: 'project',
+      title: 'ふるさと納税のワンストップ申請',
+      assignee_id: DEMO_USER_ME_ID,
+      due_date: addDays(today, 2),
+      is_completed: false,
+      completed_by: null,
+      completed_at: null,
+      recurrence_rule: 'none',
+      subtasks: [
+        { id: 'st-1', title: 'マイナンバーカード準備', done: true },
+        { id: 'st-2', title: '自治体アプリからオンライン申請', done: false },
+      ],
+      url: 'https://www.furusato-tax.jp/',
+      memo: '1月10日必着なので早めに完了させる',
+      created_at: nowIso,
+    },
+    {
+      id: 'task-proj-2',
+      household_id: DEMO_HOUSEHOLD_ID,
+      list_type: 'project',
+      title: '火災保険の更新手続き確認',
+      assignee_id: null,
+      due_date: addDays(today, 6),
+      is_completed: false,
+      completed_by: null,
+      completed_at: null,
+      recurrence_rule: 'none',
+      subtasks: [
+        { id: 'st-3', title: '証券番号を確認', done: false },
+        { id: 'st-4', title: '補償プランを比較', done: false },
+      ],
+      url: null,
+      memo: '郵送書類がリビング棚にあり',
+      created_at: nowIso,
+    },
+  ];
+
+  return {
+    household,
+    users,
+    currentUserId: DEMO_USER_ME_ID,
+    events,
+    dailyStatuses,
+    transactions,
+    settlements,
+    tasks,
+    notificationLogs: [],
+  };
+}
