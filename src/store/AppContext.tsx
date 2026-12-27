@@ -183,6 +183,19 @@ function advanceDateByRecurrence(baseDate: string, rule: TaskRecurrence): string
   }
 }
 
+// Supabase JS v2 の PostgrestBuilder は lazy thenable のため、
+// .then() / await を呼ばないと HTTP リクエスト自体が送信されない。
+function runDb(op: PromiseLike<{ error: { message?: string } | null }>, label: string): void {
+  void Promise.resolve(op).then(
+    ({ error }) => {
+      if (error) console.error(`[supabase:${label}]`, error.message ?? error);
+    },
+    (err) => {
+      console.error(`[supabase:${label}]`, err);
+    },
+  );
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<PersistedState>(() => loadState());
   const [ready, setReady] = useState(false);
@@ -406,10 +419,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ),
       }));
       if (isRemoteActive && supabase) {
-        void supabase
-          .from('users')
-          .update({ party_role: role, accent_color: color })
-          .eq('id', currentUser.id);
+        runDb(
+          supabase
+            .from('users')
+            .update({ party_role: role, accent_color: color })
+            .eq('id', currentUser.id),
+          'users.update',
+        );
       }
       showToast(`役割を「${role === 'husband' ? '夫' : '妻'}」に変更しました`);
     },
@@ -469,15 +485,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
 
       if (isRemoteActive && supabase) {
-        void supabase.from('daily_statuses').upsert(
-          {
-            household_id: hhId,
-            user_id: currentUser.id,
-            target_date: today,
-            dinner_needed: nextStatus.dinner_needed,
-            return_time: nextStatus.return_time,
-          },
-          { onConflict: 'user_id,target_date' },
+        runDb(
+          supabase.from('daily_statuses').upsert(
+            {
+              household_id: hhId,
+              user_id: currentUser.id,
+              target_date: today,
+              dinner_needed: nextStatus.dinner_needed,
+              return_time: nextStatus.return_time,
+            },
+            { onConflict: 'user_id,target_date' },
+          ),
+          'daily_statuses.upsert',
         );
       }
     },
@@ -716,7 +735,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (created.length > 0) {
         setState((prev) => ({ ...prev, events: [...prev.events, ...created] }));
         if (isRemoteActive && supabase) {
-          void supabase.from('events').insert(created);
+          runDb(supabase.from('events').insert(created), 'events.insertGoogle');
         }
       }
 
@@ -767,7 +786,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         events: prev.events.map((e) => (e.id === id ? { ...e, ...patch } : e)),
       }));
       if (isRemoteActive && supabase) {
-        void supabase.from('events').update(patch).eq('id', id);
+        runDb(supabase.from('events').update(patch).eq('id', id), 'events.revealGoogle');
       }
       showToast('Googleの予定詳細を反映しました');
     },
@@ -782,7 +801,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         events: prev.events.map((e) => (e.id === id ? { ...e, ...patch } : e)),
       }));
       if (isRemoteActive && supabase) {
-        void supabase.from('events').update(patch).eq('id', id);
+        runDb(supabase.from('events').update(patch).eq('id', id), 'events.hideGoogle');
       }
       showToast('予定の詳細を非表示に戻しました');
     },
@@ -813,14 +832,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }));
     if (isRemoteActive && supabase) {
       for (const t of targets) {
-        void supabase
-          .from('events')
-          .update({
-            title: t.google_raw_title || t.title,
-            memo: t.google_raw_memo ?? t.memo,
-            is_details_revealed: true,
-          })
-          .eq('id', t.id);
+        runDb(
+          supabase
+            .from('events')
+            .update({
+              title: t.google_raw_title || t.title,
+              memo: t.google_raw_memo ?? t.memo,
+              is_details_revealed: true,
+            })
+            .eq('id', t.id),
+          'events.revealAllGoogle',
+        );
       }
     }
     showToast(`${targets.length}件のGoogle予定詳細を反映しました`);
@@ -841,7 +863,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
       setState((prev) => ({ ...prev, transactions: [created, ...prev.transactions] }));
       if (isRemoteActive && supabase) {
-        void supabase.from('transactions').insert(created);
+        runDb(supabase.from('transactions').insert(created), 'transactions.insert');
       }
       showToast('明細を記録しました');
     },
@@ -858,7 +880,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ),
       }));
       if (isRemoteActive && supabase) {
-        void supabase.from('transactions').update({ ...patch, updated_at: nowIso }).eq('id', id);
+        runDb(
+          supabase.from('transactions').update({ ...patch, updated_at: nowIso }).eq('id', id),
+          'transactions.update',
+        );
       }
       showToast('明細を更新しました');
     },
@@ -872,7 +897,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         transactions: prev.transactions.filter((t) => t.id !== id),
       }));
       if (isRemoteActive && supabase) {
-        void supabase.from('transactions').delete().eq('id', id);
+        runDb(supabase.from('transactions').delete().eq('id', id), 'transactions.delete');
       }
       showToast('明細を削除しました');
     },
@@ -911,11 +936,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }));
 
       if (isRemoteActive && supabase) {
-        void supabase
-          .from('transactions')
-          .update({ is_settled: true, settled_at: nowIso })
-          .in('id', params.transactionIds);
-        void supabase.from('settlements').insert(record);
+        runDb(
+          supabase
+            .from('transactions')
+            .update({ is_settled: true, settled_at: nowIso })
+            .in('id', params.transactionIds),
+          'transactions.settle',
+        );
+        runDb(supabase.from('settlements').insert(record), 'settlements.insert');
       }
       showToast('精算済みに更新しました');
     },
@@ -990,10 +1018,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       if (isRemoteActive && supabase) {
         for (const up of updatedPatches) {
-          void supabase.from('transactions').update(up.patch).eq('id', up.id);
+          runDb(supabase.from('transactions').update(up.patch).eq('id', up.id), 'transactions.csvUpdate');
         }
         if (newRecords.length > 0) {
-          void supabase.from('transactions').insert(newRecords);
+          runDb(supabase.from('transactions').insert(newRecords), 'transactions.csvInsert');
         }
       }
 
@@ -1034,7 +1062,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     setState((prev) => ({ ...prev, transactions: [created, ...prev.transactions] }));
     if (isRemoteActive && supabase) {
-      void supabase.from('transactions').insert(created);
+      runDb(supabase.from('transactions').insert(created), 'transactions.emailAuto');
     }
     showToast(`速報メールから ¥${amount.toLocaleString('ja-JP')} を仮計上しました`);
   }, [isRemoteActive, showToast, state.household?.id]);
@@ -1048,7 +1076,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         household: prev.household ? { ...prev.household, shared_account_links: links } : null,
       }));
       if (isRemoteActive && supabase) {
-        void supabase.from('households').update({ shared_account_links: links }).eq('id', hhId);
+        runDb(
+          supabase.from('households').update({ shared_account_links: links }).eq('id', hhId),
+          'households.updateLinks',
+        );
       }
       showToast('共通口座リンクを更新しました');
     },
@@ -1076,10 +1107,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         household: prev.household ? { ...prev.household, shared_balance_snapshots: snapshots } : null,
       }));
       if (isRemoteActive && supabase) {
-        void supabase
-          .from('households')
-          .update({ shared_balance_snapshots: snapshots })
-          .eq('id', hh.id);
+        runDb(
+          supabase
+            .from('households')
+            .update({ shared_balance_snapshots: snapshots })
+            .eq('id', hh.id),
+          'households.recordBalance',
+        );
       }
       showToast('共通口座残高を記録しました');
     },
@@ -1117,7 +1151,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
       setState((prev) => ({ ...prev, tasks: [created, ...prev.tasks] }));
       if (isRemoteActive && supabase) {
-        void supabase.from('tasks').insert(created);
+        runDb(supabase.from('tasks').insert(created), 'tasks.insert');
       }
       showToast('タスクを追加しました');
     },
@@ -1151,7 +1185,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
       }));
       if (isRemoteActive && supabase) {
-        void supabase.from('tasks').update(patch).eq('id', id);
+        runDb(supabase.from('tasks').update(patch).eq('id', id), 'tasks.toggle');
       }
     },
     [currentUser.id, isRemoteActive, state.tasks],
@@ -1165,7 +1199,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
       }));
       if (isRemoteActive && supabase) {
-        void supabase.from('tasks').update(patch).eq('id', id);
+        runDb(supabase.from('tasks').update(patch).eq('id', id), 'tasks.revive');
       }
       showToast('買い物リストに戻しました');
     },
@@ -1184,7 +1218,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, subtasks } : t)),
       }));
       if (isRemoteActive && supabase) {
-        void supabase.from('tasks').update({ subtasks }).eq('id', taskId);
+        runDb(supabase.from('tasks').update({ subtasks }).eq('id', taskId), 'tasks.subtask');
       }
     },
     [isRemoteActive, state.tasks],
@@ -1197,7 +1231,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
       }));
       if (isRemoteActive && supabase) {
-        void supabase.from('tasks').update(patch).eq('id', id);
+        runDb(supabase.from('tasks').update(patch).eq('id', id), 'tasks.update');
       }
       showToast('タスクを更新しました');
     },
@@ -1211,7 +1245,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         tasks: prev.tasks.filter((t) => t.id !== id),
       }));
       if (isRemoteActive && supabase) {
-        void supabase.from('tasks').delete().eq('id', id);
+        runDb(supabase.from('tasks').delete().eq('id', id), 'tasks.delete');
       }
       showToast('タスクを削除しました');
     },
@@ -1233,7 +1267,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         chatMessages: [...prev.chatMessages, created].slice(-120),
       }));
       if (isRemoteActive && supabase) {
-        void supabase.from('chat_messages').insert(created);
+        runDb(supabase.from('chat_messages').insert(created), 'chat_messages.insert');
       }
     },
     [isRemoteActive, state.household?.id],
@@ -1325,13 +1359,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
           sender_name: 'Futari Bot',
           sender_type: 'bot',
           body: [
-            '普通の文章でそのまま操作できます！',
-            '例:',
+            '【チャットでできる操作（自由文OK）】',
+            '■ 買い物・タスク',
             '・「帰りに牛乳と卵買ってきて」',
-            '・「残業だから夕飯いらない、21時頃帰る」',
-            '・「ドラッグストアで3600円立て替えた」',
-            '・「明日の19時に渋谷でディナー予約した」',
-            '・「今日」「買い物」「精算」',
+            '・「牛乳買った」「卵やっぱ消して」',
+            '・「金曜までに保険更新を夫担当でタスク追加」',
+            '・「毎週日曜にお風呂掃除をルーティンに追加」',
+            '・「洗濯槽クリーナー終わった」',
+            '■ 予定・ステータス',
+            '・「残業だから夕飯いらない、21時帰り」',
+            '・「明日の19時に渋谷でディナー」',
+            '・「明日のディナー19時半に変更 / キャンセル」',
+            '・「明日のGoogleの予定反映して」',
+            '■ 家計・精算',
+            '・「昨日ドラッグストアで3600円立て替えた」',
+            '・「さっきの立替消して」「全部精算済みにした」',
+            '・「共通口座残高は35万円」',
+            '■ 確認',
+            '・「今日」「明日」「今週」「買い物」「タスク」「精算」「ステータス」「残高」',
           ].join('\n'),
           action_summary: null,
           source: 'app',
@@ -1344,10 +1389,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       if (text === '今日') {
         actions = [{ type: 'query', target: 'today' }];
+      } else if (text === '明日') {
+        actions = [{ type: 'query', target: 'tomorrow' }];
+      } else if (text === '今週' || text === '今週の予定') {
+        actions = [{ type: 'query', target: 'week' }];
       } else if (text === '買い物') {
         actions = [{ type: 'query', target: 'shopping' }];
+      } else if (text === 'タスク' || text === '家事' || text === '手続き') {
+        actions = [{ type: 'query', target: 'tasks' }];
       } else if (text === '精算') {
         actions = [{ type: 'query', target: 'settlement' }];
+      } else if (text === 'ステータス' || text === '夕飯') {
+        actions = [{ type: 'query', target: 'status' }];
+      } else if (text === '残高' || text === '家計') {
+        actions = [{ type: 'query', target: 'balance' }];
       } else {
         const buyPrefix = text.match(/^(?:買|買う|買い物)[\s　:：]+(.+)$/s);
         const buySuffix = !buyPrefix ? text.match(/^(.+?)[\s　]*(?:を買う|買う|買って)$/) : null;
@@ -1392,6 +1447,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 amount: Math.round(amount),
                 merchant: advMatch[4]?.trim() || 'チャット記録',
                 category: '未分類',
+                date: today,
               },
             ];
           }
@@ -1427,6 +1483,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // 4. 抽出されたアクションを順番に実行
       const replyParts: string[] = [];
       const summaries: string[] = [];
+      const handledIds = new Set<string>();
+
+      const resolveAssigneeId = (role?: 'husband' | 'wife' | 'none') => {
+        if (!role || role === 'none') return null;
+        return state.users.find((u) => u.party_role === role)?.id ?? null;
+      };
 
       for (const act of actions) {
         if (act.type === 'buy' && act.items?.length) {
@@ -1438,17 +1500,100 @@ export function AppProvider({ children }: { children: ReactNode }) {
             summaries.push(`買い物追加: ${cleaned.join('、')}`);
             replyParts.push(`買い物に追加: ${cleaned.join('、')}`);
           }
-        } else if (act.type === 'bought' && act.keyword?.trim()) {
+        } else if (act.type === 'bought') {
+          const keywords = act.items?.length ? act.items : act.keyword ? [act.keyword] : [];
+          for (const rawKw of keywords) {
+            const kw = rawKw.trim().toLowerCase();
+            if (!kw) continue;
+            const found = state.tasks.find(
+              (t) =>
+                !handledIds.has(t.id) &&
+                t.list_type === 'shopping' &&
+                !t.is_completed &&
+                t.title.toLowerCase().includes(kw),
+            );
+            if (found) {
+              handledIds.add(found.id);
+              toggleTaskComplete(found.id);
+              summaries.push(`買い物完了: ${found.title}`);
+              replyParts.push(`購入済み: ${found.title}`);
+            } else {
+              replyParts.push(`「${rawKw.trim()}」は未購入リストに見つかりませんでした`);
+            }
+          }
+        } else if (act.type === 'delete_shopping' && act.keyword?.trim()) {
           const kw = act.keyword.trim().toLowerCase();
           const found = state.tasks.find(
-            (t) => t.list_type === 'shopping' && !t.is_completed && t.title.toLowerCase().includes(kw),
+            (t) =>
+              !handledIds.has(t.id) &&
+              t.list_type === 'shopping' &&
+              !t.is_completed &&
+              t.title.toLowerCase().includes(kw),
           );
           if (found) {
-            toggleTaskComplete(found.id);
-            summaries.push(`買い物完了: ${found.title}`);
-            replyParts.push(`購入済みにしました: ${found.title}`);
+            handledIds.add(found.id);
+            deleteTask(found.id);
+            summaries.push(`買い物削除: ${found.title}`);
+            replyParts.push(`買い物リストから削除: ${found.title}`);
           } else {
-            replyParts.push(`「${act.keyword.trim()}」は未購入リストに見つかりませんでした`);
+            replyParts.push(`「${act.keyword.trim()}」は見つかりませんでした`);
+          }
+        } else if (act.type === 'add_project' && act.title?.trim()) {
+          const due = act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date) ? act.date : null;
+          const subs: SubTask[] = (act.subtasks ?? [])
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((title) => ({ id: makeUuid(), title, done: false }));
+          addTask({
+            list_type: 'project',
+            title: act.title.trim(),
+            assignee_id: resolveAssigneeId(act.assignee),
+            due_date: due,
+            recurrence_rule: 'none',
+            subtasks: subs,
+            memo: act.memo?.trim() || null,
+          });
+          summaries.push(`手続き追加: ${act.title.trim()}`);
+          replyParts.push(`タスクに追加: ${act.title.trim()}${due ? `（${due}まで）` : ''}`);
+        } else if (act.type === 'add_routine' && act.title?.trim()) {
+          const rec: TaskRecurrence =
+            act.recurrence &&
+            ['daily', 'weekly', 'biweekly', 'monthly'].includes(act.recurrence)
+              ? (act.recurrence as TaskRecurrence)
+              : 'weekly';
+          const due = act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date) ? act.date : today;
+          addTask({
+            list_type: 'routine',
+            title: act.title.trim(),
+            assignee_id: resolveAssigneeId(act.assignee),
+            due_date: due,
+            recurrence_rule: rec,
+            memo: act.memo?.trim() || null,
+          });
+          summaries.push(`家事追加: ${act.title.trim()}`);
+          replyParts.push(`ルーティン家事に追加: ${act.title.trim()}`);
+        } else if (act.type === 'complete_task' && act.keyword?.trim()) {
+          const kw = act.keyword.trim().toLowerCase();
+          const found = state.tasks.find(
+            (t) =>
+              !handledIds.has(t.id) &&
+              t.list_type !== 'shopping' &&
+              !t.is_completed &&
+              t.title.toLowerCase().includes(kw),
+          );
+          if (found) {
+            handledIds.add(found.id);
+            toggleTaskComplete(found.id);
+            if (found.list_type === 'routine' && found.recurrence_rule !== 'none') {
+              const nextDue = advanceDateByRecurrence(found.due_date ?? today, found.recurrence_rule);
+              summaries.push(`家事完了: ${found.title}`);
+              replyParts.push(`「${found.title}」を完了（次回 ${nextDue}）`);
+            } else {
+              summaries.push(`タスク完了: ${found.title}`);
+              replyParts.push(`タスク完了: ${found.title}`);
+            }
+          } else {
+            replyParts.push(`「${act.keyword.trim()}」に該当する未完了タスクは見つかりませんでした`);
           }
         } else if (act.type === 'dinner' && typeof act.needed === 'boolean') {
           updateDailyStatus({ dinner_needed: act.needed });
@@ -1464,12 +1609,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const bearer: PartyId = act.bearer ?? 'house';
           const amount = Math.round(act.amount);
           const merchant = act.merchant?.trim() || 'チャット記録';
+          const txDate = act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date) ? act.date : today;
           addTransaction({
-            date: today,
+            date: txDate,
             amount,
             merchant_name: merchant,
             category: act.category || '未分類',
-            memo: 'チャットより登録',
+            memo: act.memo?.trim() || 'チャットより登録',
             payer_party: payer,
             bearer_party: bearer,
             payer_type: payer === 'house' ? 'shared_account' : 'user',
@@ -1482,33 +1628,155 @@ export function AppProvider({ children }: { children: ReactNode }) {
           });
           summaries.push(`立替 ${PARTY_LABELS[payer]}→${PARTY_LABELS[bearer]} ${formatCurrency(amount)}`);
           replyParts.push(
-            `家計記録: ${PARTY_LABELS[payer]}→${PARTY_LABELS[bearer]} ${formatCurrency(amount)}（${merchant}）`,
+            `家計記録: ${PARTY_LABELS[payer]}→${PARTY_LABELS[bearer]} ${formatCurrency(amount)}（${merchant} / ${txDate}）`,
           );
+        } else if (act.type === 'delete_expense') {
+          const kw = act.keyword?.trim().toLowerCase() ?? '';
+          const found = state.transactions.find(
+            (t) =>
+              !handledIds.has(t.id) &&
+              (!kw ||
+                (t.merchant_name ?? '').toLowerCase().includes(kw) ||
+                (t.memo ?? '').toLowerCase().includes(kw)),
+          );
+          if (found) {
+            handledIds.add(found.id);
+            deleteTransaction(found.id);
+            summaries.push(`明細削除: ${found.merchant_name || '明細'} ${formatCurrency(found.amount)}`);
+            replyParts.push(
+              `明細を削除しました: ${found.merchant_name || '明細'}（${formatCurrency(found.amount)}）`,
+            );
+          } else {
+            replyParts.push('削除対象の明細が見つかりませんでした');
+          }
+        } else if (act.type === 'settle') {
+          const s = calculateSettlement(state.transactions);
+          if (s.unsettledTransactionIds.length === 0) {
+            replyParts.push('未精算の立替はありませんでした');
+          } else {
+            executeSettlement({
+              transfers: s.transfers,
+              amount: s.totalAmount,
+              transactionIds: s.unsettledTransactionIds,
+              note: act.memo?.trim() || 'チャットより一括精算',
+            });
+            summaries.push(`一括精算完了 (${s.unsettledTransactionIds.length}件)`);
+            replyParts.push(
+              `未精算${s.unsettledTransactionIds.length}件を精算済みにしました\n${s.transfers
+                .map((tr) => `・${PARTY_LABELS[tr.from]} → ${PARTY_LABELS[tr.to]} ${formatCurrency(tr.amount)}`)
+                .join('\n')}`,
+            );
+          }
+        } else if (act.type === 'record_balance' && typeof act.amount === 'number' && act.amount >= 0) {
+          const amount = Math.round(act.amount);
+          recordSharedBalance(amount, act.memo);
+          summaries.push(`共通残高 ${formatCurrency(amount)}`);
+          replyParts.push(`共通口座残高を記録しました: ${formatCurrency(amount)}`);
         } else if (act.type === 'event' && act.title?.trim()) {
           const targetDate = act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date) ? act.date : today;
           const timeStr = act.start_time && /^\d{1,2}:\d{2}$/.test(act.start_time) ? act.start_time : '';
+          const endStr = act.end_time && /^\d{1,2}:\d{2}$/.test(act.end_time) ? act.end_time : '';
+          const rec =
+            act.recurrence && ['none', 'weekly', 'monthly', 'yearly'].includes(act.recurrence)
+              ? (act.recurrence as CalendarEvent['recurrence_rule'])
+              : 'none';
           addEvent({
             title: act.title.trim(),
             owner_type: act.owner ?? 'both',
             start_at: timeStr
               ? `${targetDate}T${timeStr.padStart(5, '0')}:00+09:00`
               : `${targetDate}T00:00:00+09:00`,
-            end_at: null,
+            end_at: timeStr && endStr ? `${targetDate}T${endStr.padStart(5, '0')}:00+09:00` : null,
             is_all_day: !timeStr,
-            recurrence_rule: 'none',
-            memo: 'チャットより登録',
+            recurrence_rule: rec,
+            memo: act.memo?.trim() || 'チャットより登録',
             source: 'app',
             is_details_revealed: true,
           });
           summaries.push(`予定追加: ${targetDate} ${act.title.trim()}`);
           replyParts.push(`予定追加: ${targetDate} ${timeStr || '終日'} ${act.title.trim()}`);
+        } else if (act.type === 'update_event' && act.keyword?.trim()) {
+          const kw = act.keyword.trim().toLowerCase();
+          const found = [...state.events]
+            .sort((a, b) => a.start_at.localeCompare(b.start_at))
+            .find((e) => !handledIds.has(e.id) && e.title.toLowerCase().includes(kw));
+          if (found) {
+            handledIds.add(found.id);
+            const origDate = found.start_at.slice(0, 10);
+            const origTime = found.is_all_day ? '' : found.start_at.slice(11, 16);
+            const nextDate = act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date) ? act.date : origDate;
+            const nextTime =
+              act.start_time && /^\d{1,2}:\d{2}$/.test(act.start_time) ? act.start_time : origTime;
+            const nextEnd =
+              act.end_time && /^\d{1,2}:\d{2}$/.test(act.end_time)
+                ? `${nextDate}T${act.end_time.padStart(5, '0')}:00+09:00`
+                : found.end_at;
+            const nextTitle = act.new_title?.trim() || found.title;
+            updateEvent(found.id, {
+              title: nextTitle,
+              start_at: nextTime
+                ? `${nextDate}T${nextTime.padStart(5, '0')}:00+09:00`
+                : `${nextDate}T00:00:00+09:00`,
+              end_at: nextTime ? nextEnd : null,
+              is_all_day: !nextTime,
+            });
+            summaries.push(`予定変更: ${nextTitle}`);
+            replyParts.push(`予定を変更しました: ${nextDate} ${nextTime || '終日'} ${nextTitle}`);
+          } else {
+            replyParts.push(`「${act.keyword.trim()}」の予定が見つかりませんでした`);
+          }
+        } else if (act.type === 'delete_event' && act.keyword?.trim()) {
+          const kw = act.keyword.trim().toLowerCase();
+          const found = [...state.events]
+            .sort((a, b) => a.start_at.localeCompare(b.start_at))
+            .find(
+              (e) =>
+                !handledIds.has(e.id) &&
+                e.title.toLowerCase().includes(kw) &&
+                (!act.date || e.start_at.startsWith(act.date)),
+            );
+          if (found) {
+            handledIds.add(found.id);
+            deleteEvent(found.id);
+            summaries.push(`予定削除: ${found.title}`);
+            replyParts.push(`予定を削除しました: ${found.title}`);
+          } else {
+            replyParts.push(`「${act.keyword.trim()}」の予定が見つかりませんでした`);
+          }
+        } else if (act.type === 'reveal_google') {
+          if (act.all || !act.date) {
+            const count = revealAllGoogleEvents();
+            if (count > 0) {
+              summaries.push(`Google予定反映 (${count}件)`);
+              replyParts.push(`Googleの予定${count}件の詳細をカレンダーに反映しました`);
+            } else {
+              replyParts.push('反映できる未公開のGoogle予定はありませんでした');
+            }
+          } else {
+            const targets = state.events.filter(
+              (e) =>
+                e.source === 'google' &&
+                !e.is_details_revealed &&
+                e.created_by === currentUser.id &&
+                doesEventOccurOnDate(e, act.date!),
+            );
+            if (targets.length > 0) {
+              for (const t of targets) revealGoogleEvent(t.id);
+              summaries.push(`Google予定反映 (${targets.length}件)`);
+              replyParts.push(`${act.date}のGoogle予定${targets.length}件を反映しました`);
+            } else {
+              replyParts.push(`${act.date}に未公開のGoogle予定はありませんでした`);
+            }
+          }
         } else if (act.type === 'query') {
-          if (act.target === 'today') {
+          if (act.target === 'today' || act.target === 'tomorrow') {
+            const dKey = act.target === 'tomorrow' ? addDays(today, 1) : today;
+            const head = act.target === 'tomorrow' ? `明日 ${dKey}` : `今日 ${dKey}`;
             const evs = state.events
-              .filter((e) => doesEventOccurOnDate(e, today))
+              .filter((e) => doesEventOccurOnDate(e, dKey))
               .sort((a, b) => a.start_at.localeCompare(b.start_at));
             const shops = state.tasks.filter((t) => t.list_type === 'shopping' && !t.is_completed);
-            const lines = [`【今日 ${today}】`];
+            const lines = [`【${head}】`];
             if (evs.length > 0) {
               lines.push('■ 予定');
               for (const e of evs) {
@@ -1518,14 +1786,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
             } else {
               lines.push('■ 予定: なし');
             }
-            if (shops.length > 0) lines.push('', '■ 買い物', ...shops.map((s) => `・${s.title}`));
+            if (act.target === 'today' && shops.length > 0) {
+              lines.push('', '■ 買い物', ...shops.map((s) => `・${s.title}`));
+            }
             replyParts.push(lines.join('\n'));
+          } else if (act.target === 'week') {
+            const lines = ['【今週の予定】'];
+            let count = 0;
+            for (let i = 0; i < 7; i++) {
+              const dKey = addDays(today, i);
+              const evs = state.events
+                .filter((e) => doesEventOccurOnDate(e, dKey))
+                .sort((a, b) => a.start_at.localeCompare(b.start_at));
+              for (const e of evs) {
+                const md = `${Number(dKey.slice(5, 7))}/${Number(dKey.slice(8, 10))}`;
+                const label = e.source === 'google' && !e.is_details_revealed ? 'Googleの予定' : e.title;
+                lines.push(`・${md} ${formatTimeRange(e.start_at, e.end_at, e.is_all_day)} ${label}`);
+                count += 1;
+              }
+            }
+            replyParts.push(count > 0 ? lines.join('\n') : '今週の予定はありません');
           } else if (act.target === 'shopping') {
             const shops = state.tasks.filter((t) => t.list_type === 'shopping' && !t.is_completed);
             replyParts.push(
               shops.length > 0
                 ? `【買い物】\n${shops.map((s) => `・${s.title}`).join('\n')}`
                 : '買い物リストは空です',
+            );
+          } else if (act.target === 'tasks') {
+            const ts = state.tasks
+              .filter((t) => t.list_type !== 'shopping' && !t.is_completed)
+              .sort((a, b) => (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999'));
+            replyParts.push(
+              ts.length > 0
+                ? `【手続き・家事】\n${ts
+                    .map((t) => `・${t.title}${t.due_date ? `（${t.due_date}）` : ''}`)
+                    .join('\n')}`
+                : '未完了のタスクはありません',
             );
           } else if (act.target === 'settlement') {
             const s = calculateSettlement(state.transactions);
@@ -1535,6 +1832,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
                     .map((tr) => `・${PARTY_LABELS[tr.from]} → ${PARTY_LABELS[tr.to]} ${formatCurrency(tr.amount)}`)
                     .join('\n')}`
                 : '未精算の立替はありません',
+            );
+          } else if (act.target === 'status') {
+            const lines = ['【今日のステータス】'];
+            for (const u of state.users) {
+              const st = state.dailyStatuses.find(
+                (s) => s.user_id === u.id && s.target_date === today,
+              );
+              const d =
+                st?.dinner_needed === true
+                  ? '夕飯いる'
+                  : st?.dinner_needed === false
+                    ? '夕飯不要'
+                    : '夕飯未定';
+              const r = st?.return_time || '帰宅未定';
+              lines.push(`・${u.display_name}: ${d} / ${r}`);
+            }
+            replyParts.push(lines.join('\n'));
+          } else if (act.target === 'balance') {
+            const monthPrefix = today.slice(0, 7);
+            const houseTotal = state.transactions
+              .filter((t) => t.date.startsWith(monthPrefix) && t.bearer_party === 'house')
+              .reduce((sum, t) => sum + t.amount, 0);
+            const snap = state.household.shared_balance_snapshots[0];
+            replyParts.push(
+              [
+                '【家計サマリー】',
+                `・今月の家計支出: ${formatCurrency(houseTotal)}`,
+                snap
+                  ? `・共通口座残高(${snap.month}): ${formatCurrency(snap.balance)}`
+                  : '・共通口座残高: 未記録',
+              ].join('\n'),
             );
           }
         }
@@ -1574,14 +1902,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       currentUser.display_name,
       currentUser.id,
       currentUser.party_role,
+      deleteEvent,
+      deleteTask,
+      deleteTransaction,
+      executeSettlement,
       isRemoteActive,
       partner?.line_user_id,
+      recordSharedBalance,
+      revealAllGoogleEvents,
+      revealGoogleEvent,
+      state.dailyStatuses,
       state.events,
       state.household,
       state.tasks,
       state.transactions,
+      state.users,
       toggleTaskComplete,
       updateDailyStatus,
+      updateEvent,
     ],
   );
 

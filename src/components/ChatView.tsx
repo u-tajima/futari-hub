@@ -5,8 +5,13 @@ import { BottomSheet } from './BottomSheet';
 
 const QUICK_COMMANDS = [
   { label: '今日', cmd: '今日' },
+  { label: '明日', cmd: '明日' },
+  { label: '今週', cmd: '今週' },
   { label: '買い物', cmd: '買い物' },
+  { label: 'タスク', cmd: 'タスク' },
   { label: '精算', cmd: '精算' },
+  { label: 'ステータス', cmd: 'ステータス' },
+  { label: '残高', cmd: '残高' },
   { label: '夕飯 いる', cmd: '夕飯 いる' },
   { label: '夕飯 不要', cmd: '夕飯 不要' },
   { label: 'ヘルプ', cmd: 'ヘルプ' },
@@ -200,10 +205,15 @@ export function ChatView() {
             <div className="overflow-hidden rounded-2xl bg-white text-[13px]">
               {[
                 ['帰りに牛乳と卵買ってきて', '買い物リストに一括追加'],
-                ['残業だから夕飯いらない、21時頃', '夕飯不要＋帰宅時間を同時更新'],
-                ['ドラッグストアで3600円立て替えた', '立替を記録（夫→家）'],
-                ['明日の19時に渋谷でディナー', 'カレンダーに予定を追加'],
-                ['今月の精算いくらだっけ？', '未精算の立替を返信'],
+                ['牛乳買った / 卵やっぱ消して', '購入済み・リスト削除'],
+                ['金曜までに保険更新を夫担当でタスク追加', '期限・担当つき手続き追加'],
+                ['毎週日曜にお風呂掃除をルーティンに追加', '繰り返し家事を追加・完了'],
+                ['残業だから夕飯いらない、21時帰り', '夕飯不要＋帰宅時間を更新'],
+                ['明日の19時に渋谷でディナー', '予定の追加・時間変更・削除'],
+                ['明日のGoogleの予定反映して', '未公開Google予定を共有反映'],
+                ['昨日ドラッグストアで3600円立て替えた', '立替記録・直近明細の取消'],
+                ['全部精算済みにした / 残高は35万円', '一括精算・共通口座残高記録'],
+                ['今日 / 明日 / 今週 / タスク / ステータス / 残高', '各種サマリーを照会'],
               ].map(([cmd, desc], idx) => (
                 <div
                   key={cmd}
@@ -211,8 +221,8 @@ export function ChatView() {
                     idx > 0 ? 'border-t border-[#E5E5EA]' : ''
                   }`}
                 >
-                  <code className="font-mono text-[12px] font-semibold text-[#0F766E]">{cmd}</code>
-                  <span className="text-[12px] text-[#636366]">{desc}</span>
+                  <code className="font-mono text-[11px] font-semibold text-[#0F766E]">{cmd}</code>
+                  <span className="shrink-0 text-[12px] text-[#636366]">{desc}</span>
                 </div>
               ))}
             </div>

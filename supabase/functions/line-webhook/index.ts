@@ -1,7 +1,6 @@
 // Supabase Edge Function: line-webhook
-// LINE公式アカウントからのWebhookを受信し、
-// 1. 高速正規表現（0円） → 2. 最安AIモデル (gemini-3.5-flash-lite) による自由文→指定フォーマット変換
-// でアプリを直接操作＋無料Reply APIで返信する。
+// 高速正規表現（0円） → 最安無料枠AI (gemini-3.5-flash-lite) による全17種コマンドJSON変換
+// でアプリの全機能をチャットから操作＋無料Reply APIで返信する。
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 
@@ -9,7 +8,24 @@ type PartyId = 'husband' | 'wife' | 'house';
 const PARTY_LABELS: Record<PartyId, string> = { husband: '夫', wife: '妻', house: '家' };
 
 interface ParsedAction {
-  type: 'buy' | 'bought' | 'dinner' | 'return_time' | 'expense' | 'event' | 'query';
+  type:
+    | 'buy'
+    | 'bought'
+    | 'delete_shopping'
+    | 'add_project'
+    | 'add_routine'
+    | 'complete_task'
+    | 'dinner'
+    | 'return_time'
+    | 'expense'
+    | 'delete_expense'
+    | 'settle'
+    | 'record_balance'
+    | 'event'
+    | 'update_event'
+    | 'delete_event'
+    | 'reveal_google'
+    | 'query';
   items?: string[];
   keyword?: string;
   needed?: boolean;
@@ -21,9 +37,16 @@ interface ParsedAction {
   category?: string;
   date?: string;
   start_time?: string;
+  end_time?: string;
   title?: string;
+  new_title?: string;
   owner?: 'me' | 'partner' | 'both';
-  target?: 'today' | 'shopping' | 'settlement';
+  assignee?: 'husband' | 'wife' | 'none';
+  recurrence?: 'none' | 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'yearly';
+  subtasks?: string[];
+  memo?: string;
+  all?: boolean;
+  target?: 'today' | 'tomorrow' | 'week' | 'shopping' | 'tasks' | 'settlement' | 'status' | 'balance';
 }
 
 const COMMAND_SCHEMA = {
@@ -36,7 +59,25 @@ const COMMAND_SCHEMA = {
         properties: {
           type: {
             type: 'string',
-            enum: ['buy', 'bought', 'dinner', 'return_time', 'expense', 'event', 'query'],
+            enum: [
+              'buy',
+              'bought',
+              'delete_shopping',
+              'add_project',
+              'add_routine',
+              'complete_task',
+              'dinner',
+              'return_time',
+              'expense',
+              'delete_expense',
+              'settle',
+              'record_balance',
+              'event',
+              'update_event',
+              'delete_event',
+              'reveal_google',
+              'query',
+            ],
           },
           items: { type: 'array', items: { type: 'string' } },
           keyword: { type: 'string' },
@@ -52,9 +93,31 @@ const COMMAND_SCHEMA = {
           },
           date: { type: 'string' },
           start_time: { type: 'string' },
+          end_time: { type: 'string' },
           title: { type: 'string' },
+          new_title: { type: 'string' },
           owner: { type: 'string', enum: ['me', 'partner', 'both'] },
-          target: { type: 'string', enum: ['today', 'shopping', 'settlement'] },
+          assignee: { type: 'string', enum: ['husband', 'wife', 'none'] },
+          recurrence: {
+            type: 'string',
+            enum: ['none', 'daily', 'weekly', 'biweekly', 'monthly', 'yearly'],
+          },
+          subtasks: { type: 'array', items: { type: 'string' } },
+          memo: { type: 'string' },
+          all: { type: 'boolean' },
+          target: {
+            type: 'string',
+            enum: [
+              'today',
+              'tomorrow',
+              'week',
+              'shopping',
+              'tasks',
+              'settlement',
+              'status',
+              'balance',
+            ],
+          },
         },
         required: ['type'],
       },
@@ -75,6 +138,12 @@ function jstDateKey(offsetDays = 0): string {
   return dt.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
 }
 
+function addDaysToKey(dateKey: string, delta: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return dt.toISOString().slice(0, 10);
+}
+
 async function verifySignature(body: string, signature: string | null, secret: string): Promise<boolean> {
   if (!signature) return false;
   const enc = new TextEncoder();
@@ -91,10 +160,7 @@ async function verifySignature(body: string, signature: string | null, secret: s
 }
 
 async function replyLine(replyToken: string, text: string, accessToken: string) {
-  if (!accessToken) {
-    console.error('[line-webhook] LINE_CHANNEL_ACCESS_TOKEN is empty');
-    return;
-  }
+  if (!accessToken) return;
   const res = await fetch('https://api.line.me/v2/bot/message/reply', {
     method: 'POST',
     headers: {
@@ -103,12 +169,11 @@ async function replyLine(replyToken: string, text: string, accessToken: string) 
     },
     body: JSON.stringify({
       replyToken,
-      messages: [{ type: 'text', text }],
+      messages: [{ type: 'text', text: text.slice(0, 4900) }],
     }),
   });
   if (!res.ok) {
-    const errText = await res.text();
-    console.error(`[line-webhook] Reply API failed (${res.status}): ${errText}`);
+    console.error(`[line-webhook] Reply API failed (${res.status}): ${await res.text()}`);
   }
 }
 
@@ -118,24 +183,34 @@ async function parseWithGemini(
   apiKey: string,
   model: string,
 ): Promise<ParsedAction[]> {
-  if (!apiKey || text.length > 300) return [];
+  if (!apiKey || text.length > 400) return [];
   const now = new Date();
   const todayJst = now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
   const weekdayJa = now.toLocaleDateString('ja-JP', { weekday: 'short', timeZone: 'Asia/Tokyo' });
 
   const systemInstruction = [
-    'あなたは夫婦向け情報共有アプリのコマンド変換器です。自然文をアプリ操作JSONに変換します。',
+    'あなたは夫婦向け情報共有アプリのコマンド変換器です。自由文をアプリ操作JSONに変換します。',
     `基準日(JST): ${todayJst} (${weekdayJa}曜日)`,
     `発言者の役割: ${senderRole} (husband=夫, wife=妻)`,
     '- 1メッセージに複数指示があれば actions にすべて入れる。',
-    '- 買い物依頼・追加 → type="buy", items=[...]',
-    '- 購入済み報告 → type="bought", keyword="..."',
+    '- 買い物追加 → type="buy", items=[...]',
+    '- 買い物購入済み → type="bought", items=[...] または keyword',
+    '- 買い物削除 → type="delete_shopping", keyword',
+    '- 手続き/やることタスク追加 → type="add_project", title, date(期限YYYY-MM-DD任意), assignee("husband"|"wife"|"none"), subtasks([...]), memo',
+    '- ルーティン家事追加 → type="add_routine", title, recurrence("daily"|"weekly"|"biweekly"|"monthly"), assignee, date(次回日任意)',
+    '- タスク・家事完了 → type="complete_task", keyword',
     '- 今日の夕飯要否 → type="dinner", needed=true/false',
-    '- 帰宅時間連絡 → type="return_time", time="..."',
-    '- 支出・立替報告 → type="expense", payer(既定は発言者), bearer(既定は"house"), amount(円), merchant, category',
-    '- 予定登録 → type="event", date("YYYY-MM-DD"), start_time("HH:MM"または""), title, owner(既定は"both")',
-    '- 確認質問（今日の予定/買い物リスト/精算額）→ type="query", target="today"|"shopping"|"settlement"',
-    '- 雑談・挨拶・相槌など明確な操作意図がない場合は必ず {"actions": []} を返す。',
+    '- 帰宅予定 → type="return_time", time',
+    '- 支出・立替記録 → type="expense", payer(既定は発言者), bearer(既定は"house"), amount(円), merchant, category, date(既定は今日), memo',
+    '- 明細/立替取消 → type="delete_expense", keyword(店名や用途、指定なければ空文字で最新1件)',
+    '- 未精算立替の一括精算 → type="settle", memo(任意)',
+    '- 共通口座残高の記録 → type="record_balance", amount(円), memo(任意)',
+    '- 予定追加 → type="event", date("YYYY-MM-DD"), start_time("HH:MM"または""), end_time("HH:MM"または""), title, owner("me"|"partner"|"both"), recurrence("none"|"weekly"|"monthly"|"yearly"), memo',
+    '- 予定変更 → type="update_event", keyword(元タイトル), date(任意), start_time(任意), end_time(任意), new_title(任意)',
+    '- 予定削除・キャンセル → type="delete_event", keyword(タイトル), date(任意)',
+    '- Google未反映予定の反映 → type="reveal_google", date(任意), all(全部ならtrue)',
+    '- 照会質問 → type="query", target="today"|"tomorrow"|"week"|"shopping"|"tasks"|"settlement"|"status"|"balance"',
+    '- 挨拶・雑談・返事など明確な操作意図がない場合は必ず {"actions": []} を返す。',
   ].join('\n');
 
   try {
@@ -199,8 +274,13 @@ async function parseWithGemini(
 function parseFastRegex(text: string, senderRole: 'husband' | 'wife', today: string): ParsedAction[] | 'help' {
   if (/^(ヘルプ|help|\?|？|使い方|コマンド)$/i.test(text)) return 'help';
   if (text === '今日') return [{ type: 'query', target: 'today' }];
+  if (text === '明日') return [{ type: 'query', target: 'tomorrow' }];
+  if (text === '今週' || text === '今週の予定') return [{ type: 'query', target: 'week' }];
   if (text === '買い物') return [{ type: 'query', target: 'shopping' }];
+  if (text === 'タスク' || text === '家事' || text === '手続き') return [{ type: 'query', target: 'tasks' }];
   if (text === '精算') return [{ type: 'query', target: 'settlement' }];
+  if (text === 'ステータス' || text === '夕飯') return [{ type: 'query', target: 'status' }];
+  if (text === '残高' || text === '家計') return [{ type: 'query', target: 'balance' }];
 
   const buyPrefix = text.match(/^(?:買|買う|買い物)[\s　:：]+(.+)$/s);
   const buySuffix = !buyPrefix ? text.match(/^(.+?)[\s　]*(?:を買う|買う|買って)$/) : null;
@@ -221,9 +301,7 @@ function parseFastRegex(text: string, senderRole: 'husband' | 'wife', today: str
   }
 
   const returnMatch = text.match(/^(?:帰宅|帰る)[\s　:：]+(.+)$/);
-  if (returnMatch) {
-    return [{ type: 'return_time', time: returnMatch[1].trim().slice(0, 24) }];
-  }
+  if (returnMatch) return [{ type: 'return_time', time: returnMatch[1].trim().slice(0, 24) }];
 
   const advMatch = text.match(
     /^(?:立替|たてかえ|建て替え|支出)[\s　]+(?:([夫妻家])[→\->ー]([夫妻家])[\s　]+)?([0-9,]+)円?(?:[\s　]+(.+))?$/,
@@ -239,6 +317,7 @@ function parseFastRegex(text: string, senderRole: 'husband' | 'wife', today: str
           amount: Math.round(amount),
           merchant: advMatch[4]?.trim() || 'チャット記録',
           category: '未分類',
+          date: today,
         },
       ];
     }
@@ -268,18 +347,20 @@ function parseFastRegex(text: string, senderRole: 'husband' | 'wife', today: str
   return [];
 }
 
-function formatSettlementLines(
-  txs: { amount: number; payer_party: PartyId; bearer_party: PartyId; is_settled: boolean }[],
-): string[] {
+function computeTransfers(
+  txs: { id: string; amount: number; payer_party: PartyId; bearer_party: PartyId; is_settled: boolean }[],
+) {
   const pairs: [PartyId, PartyId][] = [
     ['house', 'husband'],
     ['house', 'wife'],
     ['wife', 'husband'],
   ];
   const map = new Map<string, number>();
+  const unsettledIds: string[] = [];
 
   for (const tx of txs) {
     if (tx.is_settled || tx.payer_party === tx.bearer_party) continue;
+    unsettledIds.push(tx.id);
     for (const [a, b] of pairs) {
       const key = `${a}->${b}`;
       if (tx.bearer_party === a && tx.payer_party === b) {
@@ -293,14 +374,14 @@ function formatSettlementLines(
     }
   }
 
-  const lines: string[] = [];
+  const transfers: { from: PartyId; to: PartyId; amount: number }[] = [];
   for (const [a, b] of pairs) {
     const net = Math.round(map.get(`${a}->${b}`) ?? 0);
-    if (net > 0) lines.push(`・${PARTY_LABELS[a]} → ${PARTY_LABELS[b]} ¥${net.toLocaleString('ja-JP')}`);
-    else if (net < 0)
-      lines.push(`・${PARTY_LABELS[b]} → ${PARTY_LABELS[a]} ¥${Math.abs(net).toLocaleString('ja-JP')}`);
+    if (net > 0) transfers.push({ from: a, to: b, amount: net });
+    else if (net < 0) transfers.push({ from: b, to: a, amount: Math.abs(net) });
   }
-  return lines;
+  const totalAmount = transfers.reduce((s, t) => s + t.amount, 0);
+  return { transfers, totalAmount, unsettledIds };
 }
 
 Deno.serve(async (req) => {
@@ -390,7 +471,7 @@ Deno.serve(async (req) => {
         await replyLine(
           replyToken,
           hh
-            ? `「${hh.name}」とこのトークを連携しました！\nこれから通知はこのチャットに届きます。普通の文章で買い物や予定・立替も登録できます。\n${appUrl}`
+            ? `「${hh.name}」とこのトークを連携しました！\nこれから通知はこのチャットに届きます。普通の文章で予定・家計・タスクを操作できます。\n${appUrl}`
             : `招待コード「${code}」が見つかりませんでした。アプリの設定画面で招待コードを確認してください。`,
           accessToken,
         );
@@ -429,43 +510,57 @@ Deno.serve(async (req) => {
 
     if (!householdId) {
       if (!isGroup && replyToken) {
-        await replyLine(
-          replyToken,
-          `まずはアプリを開いてグループを作成・参加してください。\n${appUrl}`,
-          accessToken,
-        );
+        await replyLine(replyToken, `まずはアプリを開いてグループを作成・参加してください。\n${appUrl}`, accessToken);
       }
       continue;
     }
+
+    const { data: hhMembers } = await supabase
+      .from('users')
+      .select('id, display_name, party_role')
+      .eq('household_id', householdId);
+
+    const resolveAssigneeId = (role?: 'husband' | 'wife' | 'none') => {
+      if (!role || role === 'none') return null;
+      return (hhMembers ?? []).find((m) => m.party_role === role)?.id ?? null;
+    };
 
     const senderName = senderUser?.display_name ?? 'メンバー';
     const senderRole = senderUser?.party_role ?? 'husband';
     const today = jstDateKey(0);
 
-    // 3. 高速正規表現 → ヒットしなければ最安 Gemini モデルで自由文をコマンドJSON化
     const fast = parseFastRegex(text, senderRole, today);
-    let replyParts: string[] = [];
-    let summaries: string[] = [];
+    const replyParts: string[] = [];
+    const summaries: string[] = [];
 
     if (fast === 'help') {
       replyParts.push(
         [
-          '【チャット操作】普通の文章でもOK！',
-          '例:',
+          '【チャットでできる操作（自由文OK）】',
+          '■ 買い物・タスク',
           '・「帰りに牛乳と卵買ってきて」',
-          '・「残業だから夕飯いらない、21時頃帰る」',
-          '・「ドラッグストアで3600円立て替えた」',
-          '・「明日の19時に渋谷でディナー予約した」',
-          '・「今日」「買い物」「精算」',
+          '・「牛乳買った」「卵やっぱ消して」',
+          '・「金曜までに保険更新を夫担当でタスク追加」',
+          '・「毎週日曜にお風呂掃除をルーティンに追加」',
+          '・「洗濯槽クリーナー終わった」',
+          '■ 予定・ステータス',
+          '・「残業だから夕飯いらない、21時帰り」',
+          '・「明日の19時に渋谷でディナー」',
+          '・「明日のディナー19時半に変更 / キャンセル」',
+          '・「明日のGoogleの予定反映して」',
+          '■ 家計・精算',
+          '・「昨日ドラッグストアで3600円立て替えた」',
+          '・「さっきの立替消して」「全部精算済みにした」',
+          '・「共通口座残高は35万円」',
+          '■ 確認',
+          '・「今日」「明日」「今週」「買い物」「タスク」「精算」「ステータス」「残高」',
           '',
-          `アプリを開く: ${appUrl}`,
+          `アプリ: ${appUrl}`,
         ].join('\n'),
       );
     } else {
       const actions =
-        fast.length > 0
-          ? fast
-          : await parseWithGemini(text, senderRole, geminiApiKey, geminiModel);
+        fast.length > 0 ? fast : await parseWithGemini(text, senderRole, geminiApiKey, geminiModel);
 
       for (const act of actions) {
         if (act.type === 'buy' && act.items?.length) {
@@ -484,7 +579,36 @@ Deno.serve(async (req) => {
             summaries.push(`買い物追加: ${cleaned.join('、')}`);
             replyParts.push(`買い物に追加: ${cleaned.join('、')}`);
           }
-        } else if (act.type === 'bought' && act.keyword?.trim()) {
+        } else if (act.type === 'bought') {
+          const keywords = act.items?.length ? act.items : act.keyword ? [act.keyword] : [];
+          for (const rawKw of keywords) {
+            const kw = rawKw.trim();
+            if (!kw) continue;
+            const { data: found } = await supabase
+              .from('tasks')
+              .select('id, title')
+              .eq('household_id', householdId)
+              .eq('list_type', 'shopping')
+              .eq('is_completed', false)
+              .ilike('title', `%${kw}%`)
+              .limit(1)
+              .maybeSingle();
+            if (found) {
+              await supabase
+                .from('tasks')
+                .update({
+                  is_completed: true,
+                  completed_by: senderUser?.id ?? null,
+                  completed_at: new Date().toISOString(),
+                })
+                .eq('id', found.id);
+              summaries.push(`買い物完了: ${found.title}`);
+              replyParts.push(`購入済み: ${found.title}`);
+            } else {
+              replyParts.push(`「${kw}」は未購入リストに見つかりませんでした`);
+            }
+          }
+        } else if (act.type === 'delete_shopping' && act.keyword?.trim()) {
           const kw = act.keyword.trim();
           const { data: found } = await supabase
             .from('tasks')
@@ -496,18 +620,98 @@ Deno.serve(async (req) => {
             .limit(1)
             .maybeSingle();
           if (found) {
-            await supabase
-              .from('tasks')
-              .update({
-                is_completed: true,
-                completed_by: senderUser?.id ?? null,
-                completed_at: new Date().toISOString(),
-              })
-              .eq('id', found.id);
-            summaries.push(`買い物完了: ${found.title}`);
-            replyParts.push(`購入済みにしました: ${found.title}`);
+            await supabase.from('tasks').delete().eq('id', found.id);
+            summaries.push(`買い物削除: ${found.title}`);
+            replyParts.push(`買い物リストから削除: ${found.title}`);
           } else {
-            replyParts.push(`「${kw}」は買い物リストに見つかりませんでした`);
+            replyParts.push(`「${kw}」は見つかりませんでした`);
+          }
+        } else if (act.type === 'add_project' && act.title?.trim()) {
+          const subs = (act.subtasks ?? []).map((s, idx) => ({
+            id: `st-${Date.now()}-${idx}`,
+            title: s.trim(),
+            done: false,
+          }));
+          const due = act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date) ? act.date : null;
+          await supabase.from('tasks').insert({
+            household_id: householdId,
+            list_type: 'project',
+            title: act.title.trim(),
+            assignee_id: resolveAssigneeId(act.assignee),
+            due_date: due,
+            is_completed: false,
+            recurrence_rule: 'none',
+            subtasks: subs,
+            memo: act.memo?.trim() || null,
+          });
+          summaries.push(`手続き追加: ${act.title.trim()}`);
+          replyParts.push(`タスクに追加: ${act.title.trim()}${due ? `（${due}まで）` : ''}`);
+        } else if (act.type === 'add_routine' && act.title?.trim()) {
+          const rec =
+            act.recurrence && ['daily', 'weekly', 'biweekly', 'monthly'].includes(act.recurrence)
+              ? act.recurrence
+              : 'weekly';
+          const due = act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date) ? act.date : today;
+          await supabase.from('tasks').insert({
+            household_id: householdId,
+            list_type: 'routine',
+            title: act.title.trim(),
+            assignee_id: resolveAssigneeId(act.assignee),
+            due_date: due,
+            is_completed: false,
+            recurrence_rule: rec,
+            subtasks: [],
+            memo: act.memo?.trim() || null,
+          });
+          summaries.push(`家事追加: ${act.title.trim()}`);
+          replyParts.push(`ルーティン家事に追加: ${act.title.trim()}`);
+        } else if (act.type === 'complete_task' && act.keyword?.trim()) {
+          const kw = act.keyword.trim();
+          const { data: found } = await supabase
+            .from('tasks')
+            .select('id, title, list_type, recurrence_rule, due_date')
+            .eq('household_id', householdId)
+            .neq('list_type', 'shopping')
+            .eq('is_completed', false)
+            .ilike('title', `%${kw}%`)
+            .limit(1)
+            .maybeSingle();
+          if (found) {
+            const nowIso = new Date().toISOString();
+            if (found.list_type === 'routine' && found.recurrence_rule && found.recurrence_rule !== 'none') {
+              const delta =
+                found.recurrence_rule === 'daily'
+                  ? 1
+                  : found.recurrence_rule === 'weekly'
+                    ? 7
+                    : found.recurrence_rule === 'biweekly'
+                      ? 14
+                      : 30;
+              const nextDue = addDaysToKey(found.due_date || today, delta);
+              await supabase
+                .from('tasks')
+                .update({
+                  completed_by: senderUser?.id ?? null,
+                  completed_at: nowIso,
+                  due_date: nextDue,
+                })
+                .eq('id', found.id);
+              summaries.push(`家事完了: ${found.title}`);
+              replyParts.push(`「${found.title}」を完了（次回 ${nextDue}）`);
+            } else {
+              await supabase
+                .from('tasks')
+                .update({
+                  is_completed: true,
+                  completed_by: senderUser?.id ?? null,
+                  completed_at: nowIso,
+                })
+                .eq('id', found.id);
+              summaries.push(`タスク完了: ${found.title}`);
+              replyParts.push(`タスク完了: ${found.title}`);
+            }
+          } else {
+            replyParts.push(`「${kw}」に該当する未完了タスクは見つかりませんでした`);
           }
         } else if (act.type === 'dinner' && typeof act.needed === 'boolean' && senderUser) {
           await supabase.from('daily_statuses').upsert(
@@ -539,13 +743,14 @@ Deno.serve(async (req) => {
           const bearer: PartyId = act.bearer ?? 'house';
           const amount = Math.round(act.amount);
           const merchant = act.merchant?.trim() || 'チャット記録';
+          const txDate = act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date) ? act.date : today;
           await supabase.from('transactions').insert({
             household_id: householdId,
-            date: today,
+            date: txDate,
             amount,
             merchant_name: merchant,
             category: act.category || '未分類',
-            memo: 'LINEチャットより登録',
+            memo: act.memo?.trim() || 'LINEチャットより登録',
             payer_party: payer,
             bearer_party: bearer,
             payer_type: payer === 'house' ? 'shared_account' : 'user',
@@ -557,11 +762,92 @@ Deno.serve(async (req) => {
           });
           summaries.push(`立替 ${PARTY_LABELS[payer]}→${PARTY_LABELS[bearer]} ¥${amount.toLocaleString('ja-JP')}`);
           replyParts.push(
-            `家計記録: ${PARTY_LABELS[payer]}→${PARTY_LABELS[bearer]} ¥${amount.toLocaleString('ja-JP')}（${merchant}）`,
+            `家計記録: ${PARTY_LABELS[payer]}→${PARTY_LABELS[bearer]} ¥${amount.toLocaleString('ja-JP')}（${merchant} / ${txDate}）`,
           );
+        } else if (act.type === 'delete_expense') {
+          let query = supabase
+            .from('transactions')
+            .select('id, merchant_name, amount')
+            .eq('household_id', householdId)
+            .order('created_at', { ascending: false })
+            .limit(1);
+          if (act.keyword?.trim()) {
+            query = query.ilike('merchant_name', `%${act.keyword.trim()}%`);
+          }
+          const { data: found } = await query.maybeSingle();
+          if (found) {
+            await supabase.from('transactions').delete().eq('id', found.id);
+            summaries.push(`明細削除: ${found.merchant_name} ¥${found.amount}`);
+            replyParts.push(
+              `明細を削除しました: ${found.merchant_name || '明細'}（¥${Number(found.amount).toLocaleString('ja-JP')}）`,
+            );
+          } else {
+            replyParts.push('削除対象の明細が見つかりませんでした');
+          }
+        } else if (act.type === 'settle') {
+          const { data: txs } = await supabase
+            .from('transactions')
+            .select('id, amount, payer_party, bearer_party, is_settled')
+            .eq('household_id', householdId)
+            .eq('is_settled', false);
+          const summary = computeTransfers(
+            (txs ?? []) as { id: string; amount: number; payer_party: PartyId; bearer_party: PartyId; is_settled: boolean }[],
+          );
+          if (summary.unsettledIds.length === 0) {
+            replyParts.push('未精算の立替はありませんでした');
+          } else {
+            const nowIso = new Date().toISOString();
+            await supabase
+              .from('transactions')
+              .update({ is_settled: true, settled_at: nowIso })
+              .in('id', summary.unsettledIds);
+            await supabase.from('settlements').insert({
+              household_id: householdId,
+              transfers: summary.transfers,
+              amount: summary.totalAmount,
+              transaction_count: summary.unsettledIds.length,
+              note: act.memo?.trim() || 'チャットより一括精算',
+              settled_at: nowIso,
+            });
+            summaries.push(`一括精算完了 (${summary.unsettledIds.length}件)`);
+            replyParts.push(
+              `未精算${summary.unsettledIds.length}件を精算済みにしました\n${summary.transfers
+                .map((tr) => `・${PARTY_LABELS[tr.from]} → ${PARTY_LABELS[tr.to]} ¥${tr.amount.toLocaleString('ja-JP')}`)
+                .join('\n')}`,
+            );
+          }
+        } else if (act.type === 'record_balance' && act.amount && act.amount >= 0) {
+          const { data: hh } = await supabase
+            .from('households')
+            .select('shared_balance_snapshots')
+            .eq('id', householdId)
+            .single();
+          const currentMonth = today.slice(0, 7);
+          const existing = Array.isArray(hh?.shared_balance_snapshots) ? hh.shared_balance_snapshots : [];
+          const nextSnaps = [
+            {
+              id: `snap-${Date.now()}`,
+              month: currentMonth,
+              balance: Math.round(act.amount),
+              recordedAt: new Date().toISOString(),
+              note: act.memo?.trim() || undefined,
+            },
+            ...existing.filter((s: { month?: string }) => s.month !== currentMonth),
+          ];
+          await supabase
+            .from('households')
+            .update({ shared_balance_snapshots: nextSnaps })
+            .eq('id', householdId);
+          summaries.push(`共通残高 ¥${Math.round(act.amount).toLocaleString('ja-JP')}`);
+          replyParts.push(`共通口座残高を記録しました: ¥${Math.round(act.amount).toLocaleString('ja-JP')}`);
         } else if (act.type === 'event' && act.title?.trim()) {
           const targetDate = act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date) ? act.date : today;
           const timeStr = act.start_time && /^\d{1,2}:\d{2}$/.test(act.start_time) ? act.start_time : '';
+          const endStr = act.end_time && /^\d{1,2}:\d{2}$/.test(act.end_time) ? act.end_time : '';
+          const rec =
+            act.recurrence && ['none', 'weekly', 'monthly', 'yearly'].includes(act.recurrence)
+              ? act.recurrence
+              : 'none';
           await supabase.from('events').insert({
             household_id: householdId,
             title: act.title.trim(),
@@ -570,24 +856,101 @@ Deno.serve(async (req) => {
             start_at: timeStr
               ? `${targetDate}T${timeStr.padStart(5, '0')}:00+09:00`
               : `${targetDate}T00:00:00+09:00`,
-            end_at: null,
+            end_at: timeStr && endStr ? `${targetDate}T${endStr.padStart(5, '0')}:00+09:00` : null,
             is_all_day: !timeStr,
-            recurrence_rule: 'none',
-            memo: 'LINEチャットより登録',
+            recurrence_rule: rec,
+            memo: act.memo?.trim() || 'LINEチャットより登録',
             source: 'app',
             is_details_revealed: true,
           });
           summaries.push(`予定追加: ${targetDate} ${act.title.trim()}`);
           replyParts.push(`予定追加: ${targetDate} ${timeStr || '終日'} ${act.title.trim()}`);
+        } else if (act.type === 'update_event' && act.keyword?.trim()) {
+          const { data: found } = await supabase
+            .from('events')
+            .select('id, title, start_at, end_at, is_all_day')
+            .eq('household_id', householdId)
+            .ilike('title', `%${act.keyword.trim()}%`)
+            .order('start_at', { ascending: true })
+            .limit(1)
+            .maybeSingle();
+          if (found) {
+            const origDate = found.start_at.slice(0, 10);
+            const origTime = found.is_all_day ? '' : found.start_at.slice(11, 16);
+            const nextDate = act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date) ? act.date : origDate;
+            const nextTime =
+              act.start_time && /^\d{1,2}:\d{2}$/.test(act.start_time) ? act.start_time : origTime;
+            const nextTitle = act.new_title?.trim() || found.title;
+            await supabase
+              .from('events')
+              .update({
+                title: nextTitle,
+                start_at: nextTime
+                  ? `${nextDate}T${nextTime.padStart(5, '0')}:00+09:00`
+                  : `${nextDate}T00:00:00+09:00`,
+                is_all_day: !nextTime,
+              })
+              .eq('id', found.id);
+            summaries.push(`予定変更: ${nextTitle}`);
+            replyParts.push(`予定を変更しました: ${nextDate} ${nextTime || '終日'} ${nextTitle}`);
+          } else {
+            replyParts.push(`「${act.keyword.trim()}」の予定が見つかりませんでした`);
+          }
+        } else if (act.type === 'delete_event' && act.keyword?.trim()) {
+          const { data: found } = await supabase
+            .from('events')
+            .select('id, title')
+            .eq('household_id', householdId)
+            .ilike('title', `%${act.keyword.trim()}%`)
+            .order('start_at', { ascending: true })
+            .limit(1)
+            .maybeSingle();
+          if (found) {
+            await supabase.from('events').delete().eq('id', found.id);
+            summaries.push(`予定削除: ${found.title}`);
+            replyParts.push(`予定を削除しました: ${found.title}`);
+          } else {
+            replyParts.push(`「${act.keyword.trim()}」の予定が見つかりませんでした`);
+          }
+        } else if (act.type === 'reveal_google' && senderUser) {
+          let q = supabase
+            .from('events')
+            .select('id, google_raw_title, google_raw_memo')
+            .eq('household_id', householdId)
+            .eq('created_by', senderUser.id)
+            .eq('source', 'google')
+            .eq('is_details_revealed', false);
+          if (!act.all && act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date)) {
+            q = q.gte('start_at', `${act.date}T00:00:00+09:00`).lte('start_at', `${act.date}T23:59:59+09:00`);
+          }
+          const { data: targets } = await q;
+          if (targets?.length) {
+            for (const t of targets) {
+              await supabase
+                .from('events')
+                .update({
+                  title: t.google_raw_title || 'Googleの予定',
+                  memo: t.google_raw_memo ?? null,
+                  is_details_revealed: true,
+                })
+                .eq('id', t.id);
+            }
+            summaries.push(`Google予定反映 (${targets.length}件)`);
+            replyParts.push(`Googleの予定${targets.length}件の詳細をカレンダーに反映しました`);
+          } else {
+            replyParts.push('反映できる未公開のGoogle予定はありませんでした');
+          }
         } else if (act.type === 'query') {
-          if (act.target === 'today') {
+          if (act.target === 'today' || act.target === 'tomorrow') {
+            const dKey = act.target === 'tomorrow' ? jstDateKey(1) : today;
+            const labelHead = act.target === 'tomorrow' ? `明日 ${dKey}` : `今日 ${dKey}`;
             const [{ data: evs }, { data: shops }] = await Promise.all([
               supabase
                 .from('events')
                 .select('title, start_at, is_all_day, source, is_details_revealed')
                 .eq('household_id', householdId)
-                .gte('start_at', `${today}T00:00:00+09:00`)
-                .lte('start_at', `${today}T23:59:59+09:00`)
+                .gte('start_at', `${dKey}T00:00:00+09:00`)
+                .lte('start_at', `${dKey}T23:59:59+09:00`)
                 .order('start_at'),
               supabase
                 .from('tasks')
@@ -596,7 +959,7 @@ Deno.serve(async (req) => {
                 .eq('list_type', 'shopping')
                 .eq('is_completed', false),
             ]);
-            const lines = [`【今日 ${today}】`];
+            const lines = [`【${labelHead}】`];
             if (evs?.length) {
               lines.push('■ 予定');
               for (const e of evs) {
@@ -607,15 +970,41 @@ Deno.serve(async (req) => {
                       minute: '2-digit',
                       timeZone: 'Asia/Tokyo',
                     });
-                const label = e.source === 'google' && !e.is_details_revealed ? 'Googleの予定' : e.title;
-                lines.push(`・${t} ${label}`);
+                const lbl = e.source === 'google' && !e.is_details_revealed ? 'Googleの予定' : e.title;
+                lines.push(`・${t} ${lbl}`);
               }
             } else {
               lines.push('■ 予定: なし');
             }
-            if (shops?.length) lines.push('', '■ 買い物', ...shops.map((s) => `・${s.title}`));
+            if (act.target === 'today' && shops?.length) {
+              lines.push('', '■ 買い物', ...shops.map((s) => `・${s.title}`));
+            }
             lines.push('', appUrl);
             replyParts.push(lines.join('\n'));
+          } else if (act.target === 'week') {
+            const endKey = jstDateKey(6);
+            const { data: evs } = await supabase
+              .from('events')
+              .select('title, start_at, is_all_day, source, is_details_revealed')
+              .eq('household_id', householdId)
+              .gte('start_at', `${today}T00:00:00+09:00`)
+              .lte('start_at', `${endKey}T23:59:59+09:00`)
+              .order('start_at');
+            if (evs?.length) {
+              const lines = ['【今週の予定】'];
+              for (const e of evs) {
+                const dt = new Date(e.start_at);
+                const md = dt.toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric', timeZone: 'Asia/Tokyo' });
+                const tm = e.is_all_day
+                  ? '終日'
+                  : dt.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tokyo' });
+                const lbl = e.source === 'google' && !e.is_details_revealed ? 'Googleの予定' : e.title;
+                lines.push(`・${md} ${tm} ${lbl}`);
+              }
+              replyParts.push(lines.join('\n'));
+            } else {
+              replyParts.push('今週の予定はありません');
+            }
           } else if (act.target === 'shopping') {
             const { data: shops } = await supabase
               .from('tasks')
@@ -626,16 +1015,70 @@ Deno.serve(async (req) => {
             replyParts.push(
               shops?.length ? `【買い物】\n${shops.map((s) => `・${s.title}`).join('\n')}` : '買い物リストは空です',
             );
+          } else if (act.target === 'tasks') {
+            const { data: ts } = await supabase
+              .from('tasks')
+              .select('title, list_type, due_date')
+              .eq('household_id', householdId)
+              .neq('list_type', 'shopping')
+              .eq('is_completed', false)
+              .order('due_date', { ascending: true });
+            replyParts.push(
+              ts?.length
+                ? `【手続き・家事】\n${ts.map((t) => `・${t.title}${t.due_date ? `（${t.due_date}）` : ''}`).join('\n')}`
+                : '未完了のタスクはありません',
+            );
           } else if (act.target === 'settlement') {
             const { data: txs } = await supabase
               .from('transactions')
-              .select('amount, payer_party, bearer_party, is_settled')
+              .select('id, amount, payer_party, bearer_party, is_settled')
               .eq('household_id', householdId)
               .eq('is_settled', false);
-            const lines = formatSettlementLines(
-              (txs ?? []) as { amount: number; payer_party: PartyId; bearer_party: PartyId; is_settled: boolean }[],
+            const { transfers } = computeTransfers(
+              (txs ?? []) as { id: string; amount: number; payer_party: PartyId; bearer_party: PartyId; is_settled: boolean }[],
             );
-            replyParts.push(lines.length > 0 ? `【未精算の立替】\n${lines.join('\n')}` : '未精算の立替はありません');
+            replyParts.push(
+              transfers.length > 0
+                ? `【未精算の立替】\n${transfers
+                    .map((tr) => `・${PARTY_LABELS[tr.from]} → ${PARTY_LABELS[tr.to]} ¥${tr.amount.toLocaleString('ja-JP')}`)
+                    .join('\n')}`
+                : '未精算の立替はありません',
+            );
+          } else if (act.target === 'status') {
+            const { data: sts } = await supabase
+              .from('daily_statuses')
+              .select('user_id, dinner_needed, return_time')
+              .eq('household_id', householdId)
+              .eq('target_date', today);
+            const lines = ['【今日のステータス】'];
+            for (const m of hhMembers ?? []) {
+              const st = (sts ?? []).find((s) => s.user_id === m.id);
+              const d = st?.dinner_needed === true ? '夕飯いる' : st?.dinner_needed === false ? '夕飯不要' : '夕飯未定';
+              const r = st?.return_time || '帰宅未定';
+              lines.push(`・${m.display_name}: ${d} / ${r}`);
+            }
+            replyParts.push(lines.join('\n'));
+          } else if (act.target === 'balance') {
+            const monthPrefix = today.slice(0, 7);
+            const [{ data: hh }, { data: txs }] = await Promise.all([
+              supabase.from('households').select('shared_balance_snapshots').eq('id', householdId).single(),
+              supabase
+                .from('transactions')
+                .select('amount, bearer_party')
+                .eq('household_id', householdId)
+                .gte('date', `${monthPrefix}-01`),
+            ]);
+            const snap = Array.isArray(hh?.shared_balance_snapshots) ? hh.shared_balance_snapshots[0] : null;
+            const houseTotal = (txs ?? [])
+              .filter((t) => t.bearer_party === 'house')
+              .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+            replyParts.push(
+              [
+                '【家計サマリー】',
+                `・今月の家計支出: ¥${houseTotal.toLocaleString('ja-JP')}`,
+                snap ? `・共通口座残高(${snap.month}): ¥${Number(snap.balance).toLocaleString('ja-JP')}` : '・共通口座残高: 未記録',
+              ].join('\n'),
+            );
           }
         }
       }

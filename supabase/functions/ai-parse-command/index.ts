@@ -1,9 +1,5 @@
 // Supabase Edge Function: ai-parse-command
-// 自由文のチャットメッセージを最安モデル (gemini-3.5-flash-lite) で指定コマンドJSON配列に変換する。
-//
-// 必要な環境変数 (Supabase Secrets):
-// - GEMINI_API_KEY
-// - GEMINI_MODEL (任意・既定 gemini-3.5-flash-lite)
+// 自由文のチャットメッセージを最安無料枠モデル (gemini-3.5-flash-lite) で指定コマンドJSON配列に変換する。
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -16,74 +12,70 @@ const COMMAND_SCHEMA = {
     actions: {
       type: 'array',
       description:
-        'アプリで実行する操作のリスト。ただの雑談・挨拶・相槌で操作意図がない場合は空配列 [] を返す。',
+        'アプリで実行する操作リスト。単なる雑談・挨拶・相槌で操作意図がない場合は空配列 [] を返す。',
       items: {
         type: 'object',
         properties: {
           type: {
             type: 'string',
-            enum: ['buy', 'bought', 'dinner', 'return_time', 'expense', 'event', 'query'],
+            enum: [
+              'buy',
+              'bought',
+              'delete_shopping',
+              'add_project',
+              'add_routine',
+              'complete_task',
+              'dinner',
+              'return_time',
+              'expense',
+              'delete_expense',
+              'settle',
+              'record_balance',
+              'event',
+              'update_event',
+              'delete_event',
+              'reveal_google',
+              'query',
+            ],
           },
-          items: {
-            type: 'array',
-            items: { type: 'string' },
-            description: 'type=buy のとき追加する買い物アイテム名リスト',
-          },
-          keyword: {
-            type: 'string',
-            description: 'type=bought のとき購入済みにする商品名キーワード',
-          },
-          needed: {
-            type: 'boolean',
-            description: 'type=dinner のとき夕飯がいるなら true、不要なら false',
-          },
-          time: {
-            type: 'string',
-            description: 'type=return_time のとき帰宅予定の短い表現（例: 19:30, 21時頃, 在宅）',
-          },
-          payer: {
-            type: 'string',
-            enum: ['husband', 'wife', 'house'],
-            description: 'type=expense の立替元（払った人/口座）',
-          },
-          bearer: {
-            type: 'string',
-            enum: ['husband', 'wife', 'house'],
-            description: 'type=expense の立替先（本来負担すべき人/口座。指定がなければ house）',
-          },
-          amount: {
-            type: 'integer',
-            description: 'type=expense の金額（円・正の整数）',
-          },
-          merchant: {
-            type: 'string',
-            description: 'type=expense の店名・用途',
-          },
+          items: { type: 'array', items: { type: 'string' } },
+          keyword: { type: 'string' },
+          needed: { type: 'boolean' },
+          time: { type: 'string' },
+          payer: { type: 'string', enum: ['husband', 'wife', 'house'] },
+          bearer: { type: 'string', enum: ['husband', 'wife', 'house'] },
+          amount: { type: 'integer' },
+          merchant: { type: 'string' },
           category: {
             type: 'string',
             enum: ['食費', '日用品', '外食', '光熱費', '交通', '住居・家具', '未分類'],
           },
-          date: {
+          date: { type: 'string', description: 'YYYY-MM-DD' },
+          start_time: { type: 'string', description: 'HH:MM または空文字' },
+          end_time: { type: 'string', description: 'HH:MM または空文字' },
+          title: { type: 'string' },
+          new_title: { type: 'string' },
+          owner: { type: 'string', enum: ['me', 'partner', 'both'] },
+          assignee: { type: 'string', enum: ['husband', 'wife', 'none'] },
+          recurrence: {
             type: 'string',
-            description: 'type=event の日付 YYYY-MM-DD',
+            enum: ['none', 'daily', 'weekly', 'biweekly', 'monthly', 'yearly'],
           },
-          start_time: {
-            type: 'string',
-            description: 'type=event の開始時刻 HH:MM（終日なら空文字）',
-          },
-          title: {
-            type: 'string',
-            description: 'type=event の予定タイトル',
-          },
-          owner: {
-            type: 'string',
-            enum: ['me', 'partner', 'both'],
-            description: 'type=event の所有者',
-          },
+          subtasks: { type: 'array', items: { type: 'string' } },
+          memo: { type: 'string' },
+          all: { type: 'boolean' },
           target: {
             type: 'string',
-            enum: ['today', 'shopping', 'settlement'],
-            description: 'type=query の照会対象',
+            enum: [
+              'today',
+              'tomorrow',
+              'week',
+              'shopping',
+              'tasks',
+              'settlement',
+              'status',
+              'balance',
+            ],
           },
         },
         required: ['type'],
@@ -95,24 +87,36 @@ const COMMAND_SCHEMA = {
 
 function buildSystemInstruction(todayJst: string, weekdayJa: string, senderRole: string): string {
   return [
-    'あなたは夫婦向け情報共有アプリのコマンド変換器です。自然文をアプリ操作JSONに変換します。',
+    'あなたは夫婦向け情報共有アプリのコマンド変換器です。自由文をアプリ操作JSONに変換します。',
     `基準日(JST): ${todayJst} (${weekdayJa}曜日)`,
     `発言者の役割: ${senderRole} (husband=夫, wife=妻)`,
     '変換ルール:',
-    '- 1メッセージに複数指示があれば actions にすべて入れる（例: 夕飯いらない＋21時帰り＋牛乳買って → dinner, return_time, buy の3件）。',
-    '- 買い物依頼・メモ → type="buy", items=[...]',
-    '- 買い終わった報告 → type="bought", keyword="..."',
+    '- 1メッセージに複数指示があれば actions にすべて入れる。',
+    '- 買い物追加 → type="buy", items=[...]',
+    '- 買い物購入済み → type="bought", items=[...] または keyword',
+    '- 買い物リストから削除 → type="delete_shopping", keyword',
+    '- 手続き/やることタスク追加 → type="add_project", title, date(期限YYYY-MM-DD任意), assignee("husband"|"wife"|"none"), subtasks([...]), memo',
+    '- ルーティン家事追加 → type="add_routine", title, recurrence("daily"|"weekly"|"biweekly"|"monthly"), assignee, date(次回日任意)',
+    '- 手続き・家事の完了 → type="complete_task", keyword',
     '- 今日の夕飯要否 → type="dinner", needed=true/false',
-    '- 帰宅時間連絡 → type="return_time", time="..."',
-    '- 支出・立替報告 → type="expense", payer(指定なければ発言者), bearer(指定なければ"house"), amount(円), merchant, category',
-    '- 予定登録 → type="event", date("YYYY-MM-DD"), start_time("HH:MM"または""), title, owner(指定なければ"both")',
-    '- 確認質問（今日の予定は？/何買うんだっけ？/精算いくら？）→ type="query", target="today"|"shopping"|"settlement"',
-    '- 挨拶・感謝・雑談・返事など明確なアプリ操作意図がない場合は必ず {"actions": []} を返す。推測で過剰変換しない。',
+    '- 帰宅予定 → type="return_time", time',
+    '- 支出・立替記録 → type="expense", payer(既定は発言者), bearer(既定は"house"), amount(円), merchant, category, date(既定は今日), memo',
+    '- 直近の明細/立替取消 → type="delete_expense", keyword(店名や用途、指定なしなら空文字で最新1件)',
+    '- 未精算立替の一括精算 → type="settle", memo(任意)',
+    '- 共通口座残高の記録 → type="record_balance", amount(円), memo(任意)',
+    '- 予定追加 → type="event", date("YYYY-MM-DD"), start_time("HH:MM"または""), end_time("HH:MM"または""), title, owner("me"|"partner"|"both"), recurrence("none"|"weekly"|"monthly"|"yearly"), memo',
+    '- 予定変更 → type="update_event", keyword(元タイトル), date(変更後日付任意), start_time(任意), end_time(任意), new_title(任意)',
+    '- 予定削除・キャンセル → type="delete_event", keyword(タイトル), date(任意)',
+    '- Googleカレンダー未反映予定を共有反映 → type="reveal_google", date(特定日ならYYYY-MM-DD), all(全部ならtrue)',
+    '- 照会質問 → type="query", target="today"|"tomorrow"|"week"|"shopping"|"tasks"|"settlement"|"status"|"balance"',
+    '- 単なる挨拶・感謝・雑談など操作意図がない場合は必ず {"actions": []} を返す。',
   ].join('\n');
 }
 
 function extractTextFromInteraction(data: Record<string, unknown>): string {
-  const steps = data.steps as Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }> | undefined;
+  const steps = data.steps as
+    | Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>
+    | undefined;
   if (Array.isArray(steps)) {
     const texts: string[] = [];
     for (let i = steps.length - 1; i >= 0; i--) {
@@ -162,7 +166,7 @@ Deno.serve(async (req) => {
       senderRole?: 'husband' | 'wife';
     };
 
-    if (!text?.trim() || text.trim().length > 300) {
+    if (!text?.trim() || text.trim().length > 400) {
       return new Response(JSON.stringify({ ok: true, actions: [] }), {
         status: 200,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },

@@ -265,7 +265,24 @@ export async function remoteGoogleCalendarDisconnect(): Promise<void> {
 }
 
 export interface AiParsedAction {
-  type: 'buy' | 'bought' | 'dinner' | 'return_time' | 'expense' | 'event' | 'query';
+  type:
+    | 'buy'
+    | 'bought'
+    | 'delete_shopping'
+    | 'add_project'
+    | 'add_routine'
+    | 'complete_task'
+    | 'dinner'
+    | 'return_time'
+    | 'expense'
+    | 'delete_expense'
+    | 'settle'
+    | 'record_balance'
+    | 'event'
+    | 'update_event'
+    | 'delete_event'
+    | 'reveal_google'
+    | 'query';
   items?: string[];
   keyword?: string;
   needed?: boolean;
@@ -277,9 +294,16 @@ export interface AiParsedAction {
   category?: string;
   date?: string;
   start_time?: string;
+  end_time?: string;
   title?: string;
+  new_title?: string;
   owner?: 'me' | 'partner' | 'both';
-  target?: 'today' | 'shopping' | 'settlement';
+  assignee?: 'husband' | 'wife' | 'none';
+  recurrence?: 'none' | 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'yearly';
+  subtasks?: string[];
+  memo?: string;
+  all?: boolean;
+  target?: 'today' | 'tomorrow' | 'week' | 'shopping' | 'tasks' | 'settlement' | 'status' | 'balance';
 }
 
 export async function remoteAiParseCommand(
