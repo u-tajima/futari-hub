@@ -40,7 +40,7 @@ export function getInviteCodeFromUrl(): string | null {
 
 export function buildMiniAppInviteUrl(inviteCode: string): string {
   if (isLiffConfigured) {
-    return `https://miniapp.line.me/${LIFF_ID}?invite=${encodeURIComponent(inviteCode)}`;
+    return `https://liff.line.me/${LIFF_ID}?invite=${encodeURIComponent(inviteCode)}`;
   }
   const base = `${window.location.origin}${window.location.pathname}`;
   return `${base}?invite=${encodeURIComponent(inviteCode)}`;
