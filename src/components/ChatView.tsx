@@ -157,7 +157,7 @@ export function ChatView() {
             type="text"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="買 牛乳 / 立替 1500 店名 / メッセージ..."
+            placeholder="自由に指示（例: 帰りに牛乳買って / 夕飯不要21時帰り）"
             className="min-w-0 flex-1 rounded-full bg-[#F2F2F7] px-4 py-2 text-[14px] outline-none placeholder:text-[#8E8E93]"
           />
           <button
@@ -195,18 +195,15 @@ export function ChatView() {
         <div className="space-y-4">
           <section>
             <p className="mb-1.5 px-1 text-[12px] font-semibold text-[#8E8E93]">
-              使えるチャットコマンド
+              自由文でもそのまま操作できます（AI変換対応）
             </p>
             <div className="overflow-hidden rounded-2xl bg-white text-[13px]">
               {[
-                ['買 牛乳、卵', '買い物リストに一括追加'],
-                ['買った 牛乳', '買い物を購入済みにする'],
-                ['夕飯 いる / 不要', '今日の夕飯ステータス更新'],
-                ['帰宅 19:30', '今日の帰宅予定を更新'],
-                ['立替 1500 コンビニ', '自分→家の立替を記録'],
-                ['立替 夫→妻 1200 ランチ', '立替元・立替先を指定記録'],
-                ['予定 明日 19:00 ご飯', 'カレンダーに予定を追加'],
-                ['今日 / 買い物 / 精算', '現在の内容を一覧返信'],
+                ['帰りに牛乳と卵買ってきて', '買い物リストに一括追加'],
+                ['残業だから夕飯いらない、21時頃', '夕飯不要＋帰宅時間を同時更新'],
+                ['ドラッグストアで3600円立て替えた', '立替を記録（夫→家）'],
+                ['明日の19時に渋谷でディナー', 'カレンダーに予定を追加'],
+                ['今月の精算いくらだっけ？', '未精算の立替を返信'],
               ].map(([cmd, desc], idx) => (
                 <div
                   key={cmd}

@@ -263,3 +263,37 @@ export async function remoteGoogleCalendarDisconnect(): Promise<void> {
     throw new Error(data?.error || error?.message || 'Google連携解除に失敗しました');
   }
 }
+
+export interface AiParsedAction {
+  type: 'buy' | 'bought' | 'dinner' | 'return_time' | 'expense' | 'event' | 'query';
+  items?: string[];
+  keyword?: string;
+  needed?: boolean;
+  time?: string;
+  payer?: PartyId;
+  bearer?: PartyId;
+  amount?: number;
+  merchant?: string;
+  category?: string;
+  date?: string;
+  start_time?: string;
+  title?: string;
+  owner?: 'me' | 'partner' | 'both';
+  target?: 'today' | 'shopping' | 'settlement';
+}
+
+export async function remoteAiParseCommand(
+  text: string,
+  senderRole: 'husband' | 'wife',
+): Promise<AiParsedAction[]> {
+  if (!supabase) return [];
+  try {
+    const { data, error } = await supabase.functions.invoke('ai-parse-command', {
+      body: { text, senderRole },
+    });
+    if (error || !data?.ok || !Array.isArray(data.actions)) return [];
+    return data.actions as AiParsedAction[];
+  } catch {
+    return [];
+  }
+}

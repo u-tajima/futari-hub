@@ -17,6 +17,7 @@ import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   authenticateWithLineIdToken,
   fetchRemoteSnapshot,
+  remoteAiParseCommand,
   remoteCreateHousehold,
   remoteGoogleCalendarCreate,
   remoteGoogleCalendarDelete,
@@ -26,6 +27,7 @@ import {
   remoteJoinHousehold,
   remoteStartGoogleOAuth,
   remoteSyncGoogleCalendar,
+  type AiParsedAction,
 } from '../lib/supabaseRepo';
 import {
   PARTY_LABELS,
@@ -1306,92 +1308,167 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const toParty = (ch: string): PartyId | null =>
         ch === '夫' ? 'husband' : ch === '妻' ? 'wife' : ch === '家' ? 'house' : null;
 
-      let replyText: string | null = null;
-      let actionSummary: string | null = null;
+      // まず発言をチャットに表示
+      appendChatMessage({
+        sender_user_id: currentUser.id,
+        sender_name: currentUser.display_name,
+        sender_type: 'user',
+        body: text,
+        action_summary: null,
+        source: 'app',
+      });
 
       // 1. ヘルプ
-      if (/^(ヘルプ|help|\?|使い方)$/i.test(text)) {
-        replyText = [
-          'チャット操作コマンド:',
-          '・買 牛乳、卵（買い物追加）',
-          '・買った 牛乳（買い物完了）',
-          '・夕飯 いる / 不要',
-          '・帰宅 19:30',
-          '・立替 1500 コンビニ',
-          '・立替 夫→妻 1200 ランチ',
-          '・予定 明日 19:00 ディナー',
-          '・今日 / 買い物 / 精算',
-        ].join('\n');
+      if (/^(ヘルプ|help|\?|？|使い方|コマンド)$/i.test(text)) {
+        appendChatMessage({
+          sender_user_id: null,
+          sender_name: 'Futari Bot',
+          sender_type: 'bot',
+          body: [
+            '普通の文章でそのまま操作できます！',
+            '例:',
+            '・「帰りに牛乳と卵買ってきて」',
+            '・「残業だから夕飯いらない、21時頃帰る」',
+            '・「ドラッグストアで3600円立て替えた」',
+            '・「明日の19時に渋谷でディナー予約した」',
+            '・「今日」「買い物」「精算」',
+          ].join('\n'),
+          action_summary: null,
+          source: 'app',
+        });
+        return;
       }
 
-      // 2. 買い物追加
-      const buyMatch = text.match(/^(?:買|買う|買い物)[\s　:：]+(.+)$/s);
-      if (!replyText && buyMatch) {
-        const items = buyMatch[1]
-          .split(/[、,\n]+/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-        if (items.length > 0) {
-          for (const item of items) {
+      // 2. 高速正規表現（コスト¥0）で厳密コマンド判定
+      let actions: AiParsedAction[] = [];
+
+      if (text === '今日') {
+        actions = [{ type: 'query', target: 'today' }];
+      } else if (text === '買い物') {
+        actions = [{ type: 'query', target: 'shopping' }];
+      } else if (text === '精算') {
+        actions = [{ type: 'query', target: 'settlement' }];
+      } else {
+        const buyPrefix = text.match(/^(?:買|買う|買い物)[\s　:：]+(.+)$/s);
+        const buySuffix = !buyPrefix ? text.match(/^(.+?)[\s　]*(?:を買う|買う|買って)$/) : null;
+        const buyRaw = buyPrefix?.[1] ?? buySuffix?.[1] ?? null;
+
+        const boughtPrefix = text.match(/^買った[\s　:：]+(.+)$/);
+        const boughtSuffix = !boughtPrefix ? text.match(/^(.+?)[\s　]*(?:を買った|買った)$/) : null;
+        const boughtKw = (boughtPrefix?.[1] ?? boughtSuffix?.[1] ?? '').trim();
+
+        const dinnerMatch = text.match(
+          /^(?:夕飯|夜ご飯|晩ご飯)[\s　]*(いる|要る|あり|必要|いらない|不要|なし)$/,
+        );
+        const returnMatch = text.match(/^(?:帰宅|帰る)[\s　:：]+(.+)$/);
+        const advMatch = text.match(
+          /^(?:立替|たてかえ|建て替え|支出)[\s　]+(?:([夫妻家])[→\->ー]([夫妻家])[\s　]+)?([0-9,]+)円?(?:[\s　]+(.+))?$/,
+        );
+        const evMatch = text.match(
+          /^予定[\s　]+(今日|明日|\d{1,2}\/\d{1,2})(?:[\s　]+(\d{1,2}:\d{2}))?[\s　]+(.+)$/,
+        );
+
+        if (buyRaw) {
+          const items = buyRaw.split(/[、,\n]+/).map((s) => s.trim()).filter(Boolean);
+          if (items.length > 0) actions = [{ type: 'buy', items }];
+        } else if (boughtKw) {
+          actions = [{ type: 'bought', keyword: boughtKw }];
+        } else if (dinnerMatch) {
+          actions = [
+            { type: 'dinner', needed: ['いる', '要る', 'あり', '必要'].includes(dinnerMatch[1]) },
+          ];
+        } else if (returnMatch) {
+          actions = [{ type: 'return_time', time: returnMatch[1].trim().slice(0, 24) }];
+        } else if (advMatch) {
+          const amount = Number(advMatch[3].replace(/,/g, ''));
+          if (Number.isFinite(amount) && amount > 0) {
+            actions = [
+              {
+                type: 'expense',
+                payer: advMatch[1]
+                  ? (toParty(advMatch[1]) ?? currentUser.party_role)
+                  : currentUser.party_role,
+                bearer: advMatch[2] ? (toParty(advMatch[2]) ?? 'house') : 'house',
+                amount: Math.round(amount),
+                merchant: advMatch[4]?.trim() || 'チャット記録',
+                category: '未分類',
+              },
+            ];
+          }
+        } else if (evMatch) {
+          let targetDate = today;
+          if (evMatch[1] === '明日') targetDate = addDays(today, 1);
+          else if (evMatch[1].includes('/')) {
+            const [m, d] = evMatch[1].split('/').map((n) => n.padStart(2, '0'));
+            targetDate = `${today.slice(0, 4)}-${m}-${d}`;
+          }
+          actions = [
+            {
+              type: 'event',
+              date: targetDate,
+              start_time: evMatch[2] ?? '',
+              title: evMatch[3].trim(),
+              owner: 'both',
+            },
+          ];
+        }
+      }
+
+      // 3. 正規表現に一致しない自由文は最安AI (gemini-3.5-flash-lite) でJSON変換
+      let usedAi = false;
+      if (actions.length === 0 && isRemoteActive) {
+        const aiActions = await remoteAiParseCommand(text, currentUser.party_role);
+        if (aiActions.length > 0) {
+          actions = aiActions;
+          usedAi = true;
+        }
+      }
+
+      // 4. 抽出されたアクションを順番に実行
+      const replyParts: string[] = [];
+      const summaries: string[] = [];
+
+      for (const act of actions) {
+        if (act.type === 'buy' && act.items?.length) {
+          const cleaned = act.items.map((s) => s.trim()).filter(Boolean);
+          for (const item of cleaned) {
             addTask({ list_type: 'shopping', title: item });
           }
-          actionSummary = `買い物追加: ${items.join('、')}`;
-          replyText = `買い物リストに追加しました\n・${items.join('\n・')}`;
-        }
-      }
-
-      // 3. 買い物完了
-      const boughtMatch = text.match(/^買った[\s　:：]+(.+)$/);
-      if (!replyText && boughtMatch) {
-        const kw = boughtMatch[1].trim().toLowerCase();
-        const found = state.tasks.find(
-          (t) =>
-            t.list_type === 'shopping' && !t.is_completed && t.title.toLowerCase().includes(kw),
-        );
-        if (found) {
-          toggleTaskComplete(found.id);
-          actionSummary = `買い物完了: ${found.title}`;
-          replyText = `「${found.title}」を購入済みにしました`;
-        } else {
-          replyText = `「${boughtMatch[1].trim()}」は未購入リストに見つかりませんでした`;
-        }
-      }
-
-      // 4. 夕飯ステータス
-      const dinnerMatch = text.match(/^夕飯[\s　]*(いる|要る|あり|いらない|不要|なし)$/);
-      if (!replyText && dinnerMatch) {
-        const needed = ['いる', '要る', 'あり'].includes(dinnerMatch[1]);
-        updateDailyStatus({ dinner_needed: needed });
-        actionSummary = `${currentUser.display_name}: 夕飯${needed ? 'いる' : '不要'}`;
-        replyText = `${currentUser.display_name}の今日の夕飯を「${needed ? 'いる' : '不要'}」に更新しました`;
-      }
-
-      // 5. 帰宅予定
-      const returnMatch = text.match(/^(?:帰宅|帰る)[\s　:：]+(.+)$/);
-      if (!replyText && returnMatch) {
-        const timeVal = returnMatch[1].trim().slice(0, 24);
-        updateDailyStatus({ return_time: timeVal });
-        actionSummary = `${currentUser.display_name}: 帰宅 ${timeVal}`;
-        replyText = `${currentUser.display_name}の帰宅予定を「${timeVal}」に更新しました`;
-      }
-
-      // 6. 立替記録
-      const advMatch = text.match(
-        /^(?:立替|たてかえ|支出)[\s　]+(?:([夫妻家])[→\->ー]([夫妻家])[\s　]+)?([0-9,]+)円?(?:[\s　]+(.+))?$/,
-      );
-      if (!replyText && advMatch) {
-        const payer: PartyId = advMatch[1]
-          ? (toParty(advMatch[1]) ?? currentUser.party_role)
-          : currentUser.party_role;
-        const bearer: PartyId = advMatch[2] ? (toParty(advMatch[2]) ?? 'house') : 'house';
-        const amount = Number(advMatch[3].replace(/,/g, ''));
-        const merchant = advMatch[4]?.trim() || 'チャット記録';
-        if (Number.isFinite(amount) && amount > 0) {
+          if (cleaned.length > 0) {
+            summaries.push(`買い物追加: ${cleaned.join('、')}`);
+            replyParts.push(`買い物に追加: ${cleaned.join('、')}`);
+          }
+        } else if (act.type === 'bought' && act.keyword?.trim()) {
+          const kw = act.keyword.trim().toLowerCase();
+          const found = state.tasks.find(
+            (t) => t.list_type === 'shopping' && !t.is_completed && t.title.toLowerCase().includes(kw),
+          );
+          if (found) {
+            toggleTaskComplete(found.id);
+            summaries.push(`買い物完了: ${found.title}`);
+            replyParts.push(`購入済みにしました: ${found.title}`);
+          } else {
+            replyParts.push(`「${act.keyword.trim()}」は未購入リストに見つかりませんでした`);
+          }
+        } else if (act.type === 'dinner' && typeof act.needed === 'boolean') {
+          updateDailyStatus({ dinner_needed: act.needed });
+          summaries.push(`${currentUser.display_name}: 夕飯${act.needed ? 'いる' : '不要'}`);
+          replyParts.push(`${currentUser.display_name}の夕飯: ${act.needed ? 'いる' : '不要'}`);
+        } else if (act.type === 'return_time' && act.time?.trim()) {
+          const val = act.time.trim().slice(0, 24);
+          updateDailyStatus({ return_time: val });
+          summaries.push(`${currentUser.display_name}: 帰宅 ${val}`);
+          replyParts.push(`${currentUser.display_name}の帰宅予定: ${val}`);
+        } else if (act.type === 'expense' && act.amount && act.amount > 0) {
+          const payer: PartyId = act.payer ?? currentUser.party_role;
+          const bearer: PartyId = act.bearer ?? 'house';
+          const amount = Math.round(act.amount);
+          const merchant = act.merchant?.trim() || 'チャット記録';
           addTransaction({
             date: today,
-            amount: Math.round(amount),
+            amount,
             merchant_name: merchant,
-            category: '未分類',
+            category: act.category || '未分類',
             memo: 'チャットより登録',
             payer_party: payer,
             bearer_party: bearer,
@@ -1403,98 +1480,73 @@ export function AppProvider({ children }: { children: ReactNode }) {
             status: 'confirmed',
             import_hash: null,
           });
-          actionSummary = `立替 ${PARTY_LABELS[payer]}→${PARTY_LABELS[bearer]} ${formatCurrency(amount)}`;
-          replyText = `記録しました\n${PARTY_LABELS[payer]} → ${PARTY_LABELS[bearer]} / ${formatCurrency(amount)}（${merchant}）`;
-        }
-      }
-
-      // 7. 予定追加
-      const evMatch = text.match(
-        /^予定[\s　]+(今日|明日|\d{1,2}\/\d{1,2})(?:[\s　]+(\d{1,2}:\d{2}))?[\s　]+(.+)$/,
-      );
-      if (!replyText && evMatch) {
-        let targetDate = today;
-        if (evMatch[1] === '明日') {
-          targetDate = addDays(today, 1);
-        } else if (evMatch[1].includes('/')) {
-          const [m, d] = evMatch[1].split('/').map((n) => n.padStart(2, '0'));
-          targetDate = `${today.slice(0, 4)}-${m}-${d}`;
-        }
-        const timeStr = evMatch[2];
-        const title = evMatch[3].trim();
-        addEvent({
-          title,
-          owner_type: 'both',
-          start_at: timeStr
-            ? `${targetDate}T${timeStr.padStart(5, '0')}:00+09:00`
-            : `${targetDate}T00:00:00+09:00`,
-          end_at: null,
-          is_all_day: !timeStr,
-          recurrence_rule: 'none',
-          memo: 'チャットより登録',
-          source: 'app',
-          is_details_revealed: true,
-        });
-        actionSummary = `予定追加: ${targetDate} ${timeStr ?? '終日'} ${title}`;
-        replyText = `予定を追加しました\n${targetDate} ${timeStr ?? '終日'} ${title}`;
-      }
-
-      // 8. 照会: 今日 / 買い物 / 精算
-      if (!replyText && text === '今日') {
-        const evs = state.events
-          .filter((e) => doesEventOccurOnDate(e, today))
-          .sort((a, b) => a.start_at.localeCompare(b.start_at));
-        const shops = state.tasks.filter((t) => t.list_type === 'shopping' && !t.is_completed);
-        const lines = [`【今日 ${today}】`];
-        if (evs.length > 0) {
-          lines.push('■ 予定');
-          for (const e of evs) {
-            const label = e.source === 'google' && !e.is_details_revealed ? 'Googleの予定' : e.title;
-            lines.push(`・${formatTimeRange(e.start_at, e.end_at, e.is_all_day)} ${label}`);
+          summaries.push(`立替 ${PARTY_LABELS[payer]}→${PARTY_LABELS[bearer]} ${formatCurrency(amount)}`);
+          replyParts.push(
+            `家計記録: ${PARTY_LABELS[payer]}→${PARTY_LABELS[bearer]} ${formatCurrency(amount)}（${merchant}）`,
+          );
+        } else if (act.type === 'event' && act.title?.trim()) {
+          const targetDate = act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date) ? act.date : today;
+          const timeStr = act.start_time && /^\d{1,2}:\d{2}$/.test(act.start_time) ? act.start_time : '';
+          addEvent({
+            title: act.title.trim(),
+            owner_type: act.owner ?? 'both',
+            start_at: timeStr
+              ? `${targetDate}T${timeStr.padStart(5, '0')}:00+09:00`
+              : `${targetDate}T00:00:00+09:00`,
+            end_at: null,
+            is_all_day: !timeStr,
+            recurrence_rule: 'none',
+            memo: 'チャットより登録',
+            source: 'app',
+            is_details_revealed: true,
+          });
+          summaries.push(`予定追加: ${targetDate} ${act.title.trim()}`);
+          replyParts.push(`予定追加: ${targetDate} ${timeStr || '終日'} ${act.title.trim()}`);
+        } else if (act.type === 'query') {
+          if (act.target === 'today') {
+            const evs = state.events
+              .filter((e) => doesEventOccurOnDate(e, today))
+              .sort((a, b) => a.start_at.localeCompare(b.start_at));
+            const shops = state.tasks.filter((t) => t.list_type === 'shopping' && !t.is_completed);
+            const lines = [`【今日 ${today}】`];
+            if (evs.length > 0) {
+              lines.push('■ 予定');
+              for (const e of evs) {
+                const label = e.source === 'google' && !e.is_details_revealed ? 'Googleの予定' : e.title;
+                lines.push(`・${formatTimeRange(e.start_at, e.end_at, e.is_all_day)} ${label}`);
+              }
+            } else {
+              lines.push('■ 予定: なし');
+            }
+            if (shops.length > 0) lines.push('', '■ 買い物', ...shops.map((s) => `・${s.title}`));
+            replyParts.push(lines.join('\n'));
+          } else if (act.target === 'shopping') {
+            const shops = state.tasks.filter((t) => t.list_type === 'shopping' && !t.is_completed);
+            replyParts.push(
+              shops.length > 0
+                ? `【買い物】\n${shops.map((s) => `・${s.title}`).join('\n')}`
+                : '買い物リストは空です',
+            );
+          } else if (act.target === 'settlement') {
+            const s = calculateSettlement(state.transactions);
+            replyParts.push(
+              s.transfers.length > 0
+                ? `【未精算の立替】\n${s.transfers
+                    .map((tr) => `・${PARTY_LABELS[tr.from]} → ${PARTY_LABELS[tr.to]} ${formatCurrency(tr.amount)}`)
+                    .join('\n')}`
+                : '未精算の立替はありません',
+            );
           }
-        } else {
-          lines.push('■ 予定: なし');
         }
-        if (shops.length > 0) {
-          lines.push('', '■ 買い物', ...shops.map((s) => `・${s.title}`));
-        }
-        replyText = lines.join('\n');
       }
 
-      if (!replyText && text === '買い物') {
-        const shops = state.tasks.filter((t) => t.list_type === 'shopping' && !t.is_completed);
-        replyText =
-          shops.length > 0
-            ? `【買い物リスト】\n${shops.map((s) => `・${s.title}`).join('\n')}`
-            : '買い物リストは空です';
-      }
-
-      if (!replyText && text === '精算') {
-        const s = calculateSettlement(state.transactions);
-        replyText =
-          s.transfers.length > 0
-            ? `【未精算の立替】\n${s.transfers
-                .map((tr) => `・${PARTY_LABELS[tr.from]} → ${PARTY_LABELS[tr.to]} ${formatCurrency(tr.amount)}`)
-                .join('\n')}`
-            : '未精算の立替はありません';
-      }
-
-      appendChatMessage({
-        sender_user_id: currentUser.id,
-        sender_name: currentUser.display_name,
-        sender_type: 'user',
-        body: text,
-        action_summary: actionSummary,
-        source: 'app',
-      });
-
-      if (replyText) {
+      if (replyParts.length > 0) {
         appendChatMessage({
           sender_user_id: null,
-          sender_name: 'Futari Bot',
+          sender_name: usedAi ? 'Futari Bot (AI)' : 'Futari Bot',
           sender_type: 'bot',
-          body: replyText,
-          action_summary: actionSummary,
+          body: replyParts.join('\n'),
+          action_summary: summaries.length > 0 ? summaries.join(' / ') : null,
           source: 'app',
         });
       } else if (alsoNotifyLine && isRemoteActive && supabase) {
