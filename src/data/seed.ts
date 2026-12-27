@@ -1,5 +1,7 @@
 import { addDays, getTodayKey } from '../lib/date';
 import type {
+  Album,
+  AlbumPhoto,
   AppUser,
   CalendarEvent,
   ChatMessage,
@@ -22,6 +24,8 @@ export interface PersistedState {
   tasks: TaskItem[];
   notificationLogs: NotificationLog[];
   chatMessages: ChatMessage[];
+  albums: Album[];
+  albumPhotos: AlbumPhoto[];
 }
 
 export const DEMO_HOUSEHOLD_ID = 'hh-futari-001';
@@ -430,6 +434,25 @@ export function createInitialSeed(): PersistedState {
     },
   ];
 
+  const albums: Album[] = [
+    {
+      id: 'album-demo-1',
+      household_id: DEMO_HOUSEHOLD_ID,
+      title: '週末ディナーと散歩',
+      album_date: today,
+      memo: 'Googleフォトの共有アルバムと紐づけて、予定や出費とまとめて振り返れます',
+      google_photos_url: 'https://photos.google.com/',
+      cover_photo_url: null,
+      linked_event_id: 'ev-2',
+      linked_transaction_id: 'tx-prov-1',
+      created_by: DEMO_USER_ME_ID,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+  ];
+
+  const albumPhotos: AlbumPhoto[] = [];
+
   return {
     household,
     users,
@@ -441,5 +464,7 @@ export function createInitialSeed(): PersistedState {
     tasks,
     notificationLogs: [],
     chatMessages,
+    albums,
+    albumPhotos,
   };
 }

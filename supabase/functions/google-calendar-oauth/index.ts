@@ -144,7 +144,7 @@ Deno.serve(async (req) => {
         redirect_uri: redirectUri,
         response_type: 'code',
         scope:
-          'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/userinfo.email',
+          'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/photospicker.mediaitems.readonly https://www.googleapis.com/auth/userinfo.email',
         access_type: 'offline',
         prompt: 'consent',
         include_granted_scopes: 'true',
@@ -270,8 +270,8 @@ Deno.serve(async (req) => {
       .eq('id', decoded.uid);
 
     return renderHtml(
-      'Googleカレンダー連携完了',
-      `${googleEmail ? `${googleEmail} との連携が完了しました。` : '連携が完了しました。'}アプリに戻って「Google → 今すぐ同期」を押すと予定の表示と編集ができます。`,
+      'Google連携完了',
+      `${googleEmail ? `${googleEmail} との連携が完了しました。` : '連携が完了しました。'}アプリに戻ると Googleカレンダー同期 と Googleフォトからの写真選択 が利用できます。`,
       appUrl,
     );
   } catch (err) {

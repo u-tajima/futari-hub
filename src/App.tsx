@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import {
+  Bot,
   Calendar,
   CheckCircle2,
   Home,
-  MessageCircle,
+  Images,
   SlidersHorizontal,
   Wallet,
+  X,
 } from 'lucide-react';
+import { AlbumView } from './components/AlbumView';
 import { CalendarView } from './components/CalendarView';
 import { ChatView } from './components/ChatView';
 import { FinanceView } from './components/FinanceView';
@@ -18,25 +21,32 @@ import { AppProvider, useApp } from './store/AppContext';
 import type { TabId } from './types/models';
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof Home }[] = [
-  { id: 'home', label: '今日', icon: Home },
+  { id: 'home', label: 'ホーム', icon: Home },
   { id: 'calendar', label: '予定', icon: Calendar },
   { id: 'finance', label: '家計', icon: Wallet },
   { id: 'tasks', label: 'タスク', icon: CheckCircle2 },
-  { id: 'chat', label: 'チャット', icon: MessageCircle },
+  { id: 'album', label: 'アルバム', icon: Images },
 ];
 
 const TAB_TITLE: Record<TabId, string> = {
-  home: '今日',
+  home: 'ホーム',
   calendar: 'カレンダー',
   finance: '家計',
   tasks: 'タスク',
-  chat: 'チャット',
+  album: 'アルバム',
 };
 
 function AppShell() {
   const { ready, household, currentUser, inLineClient, toastMessage } = useApp();
   const [activeTab, setActiveTab] = useState<TabId>('home');
+  const [selectedAlbumId, setSelectedAlbumId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+
+  const openAlbum = (albumId?: string) => {
+    setSelectedAlbumId(albumId ?? null);
+    setActiveTab('album');
+  };
 
   if (!ready) {
     return (
@@ -63,34 +73,48 @@ function AppShell() {
           {TAB_TITLE[activeTab]}
         </h1>
 
-        <button
-          type="button"
-          onClick={() => setSettingsOpen(true)}
-          aria-label="設定を開く"
-          className="flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-[12px] font-medium text-[#3C3C43] ring-1 ring-black/6 transition active:scale-95"
-        >
-          <span
-            className="h-2 w-2 rounded-full"
-            style={{ backgroundColor: currentUser.accent_color }}
-          />
-          <span>{currentUser.display_name}</span>
-          <SlidersHorizontal className="ml-0.5 h-3.5 w-3.5 text-[#8E8E93]" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setAiDrawerOpen(true)}
+            aria-label="AI操作・通知ログを開く"
+            className="flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[12px] font-medium text-[#0F766E] ring-1 ring-black/6 transition active:scale-95"
+          >
+            <Bot className="h-3.5 w-3.5" />
+            <span>AI操作</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="設定を開く"
+            className="flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-[12px] font-medium text-[#3C3C43] ring-1 ring-black/6 transition active:scale-95"
+          >
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{ backgroundColor: currentUser.accent_color }}
+            />
+            <span>{currentUser.display_name}</span>
+            <SlidersHorizontal className="ml-0.5 h-3.5 w-3.5 text-[#8E8E93]" />
+          </button>
+        </div>
       </header>
 
-      {/* Main Content (Chat owns its own scroll area) */}
-      <main
-        className={
-          activeTab === 'chat'
-            ? 'min-h-0 flex-1 overflow-hidden'
-            : 'no-scrollbar min-h-0 flex-1 overflow-y-auto'
-        }
-      >
-        {activeTab === 'home' && <HomeView onNavigate={setActiveTab} />}
-        {activeTab === 'calendar' && <CalendarView />}
-        {activeTab === 'finance' && <FinanceView />}
+      {/* Main Content */}
+      <main className="no-scrollbar min-h-0 flex-1 overflow-y-auto">
+        {activeTab === 'home' && (
+          <HomeView onNavigate={setActiveTab} onOpenAlbum={openAlbum} />
+        )}
+        {activeTab === 'calendar' && <CalendarView onOpenAlbum={openAlbum} />}
+        {activeTab === 'finance' && <FinanceView onOpenAlbum={openAlbum} />}
         {activeTab === 'tasks' && <TasksView />}
-        {activeTab === 'chat' && <ChatView />}
+        {activeTab === 'album' && (
+          <AlbumView
+            selectedAlbumId={selectedAlbumId}
+            onSelectAlbum={setSelectedAlbumId}
+            onNavigate={setActiveTab}
+          />
+        )}
       </main>
 
       {/* Subtle Floating Toast */}
@@ -98,7 +122,7 @@ function AppShell() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed left-1/2 z-40 w-auto max-w-[90%] -translate-x-1/2"
+          className="pointer-events-none fixed left-1/2 z-50 w-auto max-w-[90%] -translate-x-1/2"
           style={{ bottom: 'calc(68px + env(safe-area-inset-bottom, 0px))' }}
         >
           <div className="rounded-full bg-[#1C1C1E]/92 px-4 py-2 text-[12px] font-medium text-white shadow-lg backdrop-blur-md">
@@ -107,7 +131,7 @@ function AppShell() {
         </div>
       )}
 
-      {/* Standard iOS 5-Tab Bar */}
+      {/* Standard iOS 5-Tab Bar (Ienon-style core tabs) */}
       <nav
         aria-label="メインナビゲーション"
         className="grid shrink-0 grid-cols-5 border-t border-[#E5E5EA] bg-white/92 pt-1.5 backdrop-blur-xl"
@@ -119,7 +143,12 @@ function AppShell() {
             <button
               key={id}
               type="button"
-              onClick={() => setActiveTab(id)}
+              onClick={() => {
+                if (id === 'album' && activeTab === 'album') {
+                  setSelectedAlbumId(null);
+                }
+                setActiveTab(id);
+              }}
               aria-current={active ? 'page' : undefined}
               className={`flex flex-col items-center justify-center gap-0.5 py-0.5 transition ${
                 active ? 'text-[#0F766E]' : 'text-[#8E8E93]'
@@ -131,6 +160,37 @@ function AppShell() {
           );
         })}
       </nav>
+
+      {/* AI Command / Notification Overlay (compact drawer, not a main chat tab) */}
+      {aiDrawerOpen && (
+        <div className="fixed inset-0 z-40 mx-auto flex max-w-[480px] flex-col bg-[#F2F2F7]">
+          <div
+            className="flex shrink-0 items-center justify-between border-b border-[#E5E5EA] bg-white px-4 pb-2.5"
+            style={{
+              paddingTop: inLineClient ? '10px' : 'calc(12px + env(safe-area-inset-top, 0px))',
+            }}
+          >
+            <div className="flex items-center gap-2">
+              <Bot className="h-4 w-4 text-[#0F766E]" />
+              <span className="text-[16px] font-bold text-[#1C1C1E]">AI操作・通知ログ</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAiDrawerOpen(false)}
+              aria-label="閉じる"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#F2F2F7] text-[#3C3C43]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div
+            className="min-h-0 flex-1 overflow-hidden"
+            style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+          >
+            <ChatView />
+          </div>
+        </div>
+      )}
 
       <SettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>

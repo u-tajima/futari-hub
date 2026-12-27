@@ -1,4 +1,6 @@
 import type {
+  Album,
+  AlbumPhoto,
   AppUser,
   CalendarEvent,
   ChatMessage,
@@ -20,6 +22,8 @@ export interface RemoteSnapshot {
   settlements: SettlementRecord[];
   tasks: TaskItem[];
   chatMessages: ChatMessage[];
+  albums: Album[];
+  albumPhotos: AlbumPhoto[];
 }
 
 export async function authenticateWithLineIdToken(idToken: string): Promise<AppUser> {
@@ -94,37 +98,61 @@ export async function fetchRemoteSnapshot(householdId: string | null): Promise<R
       settlements: [],
       tasks: [],
       chatMessages: [],
+      albums: [],
+      albumPhotos: [],
     };
   }
 
-  const [hhRes, usersRes, eventsRes, statusRes, txRes, settleRes, tasksRes, chatRes] =
-    await Promise.all([
-      supabase.from('households').select('*').eq('id', householdId).maybeSingle(),
-      supabase.from('users').select('*').eq('household_id', householdId),
-      supabase.from('events').select('*').eq('household_id', householdId).order('start_at'),
-      supabase.from('daily_statuses').select('*').eq('household_id', householdId),
-      supabase
-        .from('transactions')
-        .select('*')
-        .eq('household_id', householdId)
-        .order('date', { ascending: false }),
-      supabase
-        .from('settlements')
-        .select('*')
-        .eq('household_id', householdId)
-        .order('settled_at', { ascending: false }),
-      supabase
-        .from('tasks')
-        .select('*')
-        .eq('household_id', householdId)
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('chat_messages')
-        .select('*')
-        .eq('household_id', householdId)
-        .order('created_at', { ascending: true })
-        .limit(80),
-    ]);
+  const [
+    hhRes,
+    usersRes,
+    eventsRes,
+    statusRes,
+    txRes,
+    settleRes,
+    tasksRes,
+    chatRes,
+    albumsRes,
+    photosRes,
+  ] = await Promise.all([
+    supabase.from('households').select('*').eq('id', householdId).maybeSingle(),
+    supabase.from('users').select('*').eq('household_id', householdId),
+    supabase.from('events').select('*').eq('household_id', householdId).order('start_at'),
+    supabase.from('daily_statuses').select('*').eq('household_id', householdId),
+    supabase
+      .from('transactions')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('date', { ascending: false }),
+    supabase
+      .from('settlements')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('settled_at', { ascending: false }),
+    supabase
+      .from('tasks')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('chat_messages')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('created_at', { ascending: true })
+      .limit(80),
+    supabase
+      .from('albums')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('album_date', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('album_photos')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('taken_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false }),
+  ]);
 
   return {
     household: (hhRes.data as Household | null) ?? null,
@@ -143,6 +171,8 @@ export async function fetchRemoteSnapshot(householdId: string | null): Promise<R
       subtasks: Array.isArray((t as TaskItem).subtasks) ? (t as TaskItem).subtasks : [],
     })),
     chatMessages: (chatRes.data ?? []) as ChatMessage[],
+    albums: (albumsRes.data ?? []) as Album[],
+    albumPhotos: (photosRes.data ?? []) as AlbumPhoto[],
   };
 }
 
@@ -320,4 +350,89 @@ export async function remoteAiParseCommand(
   } catch {
     return [];
   }
+}
+
+export async function remoteGooglePhotosCreateSession(): Promise<{
+  ok: boolean;
+  sessionId?: string;
+  pickerUri?: string;
+  needsReconnect?: boolean;
+  error?: string;
+}> {
+  if (!supabase) return { ok: false, error: 'Supabase not configured' };
+  const { data, error } = await supabase.functions.invoke('google-photos-api', {
+    body: { action: 'create_session' },
+  });
+  if (error) return { ok: false, error: error.message };
+  return {
+    ok: Boolean(data?.ok),
+    sessionId: data?.sessionId ? String(data.sessionId) : undefined,
+    pickerUri: data?.pickerUri ? String(data.pickerUri) : undefined,
+    needsReconnect: Boolean(data?.needsReconnect),
+    error: data?.error ? String(data.error) : undefined,
+  };
+}
+
+export async function remoteGooglePhotosImportSession(
+  sessionId: string,
+  albumId: string,
+): Promise<{ ok: boolean; ready: boolean; importedCount: number; error?: string }> {
+  if (!supabase) return { ok: false, ready: false, importedCount: 0, error: 'Supabase not configured' };
+  const { data, error } = await supabase.functions.invoke('google-photos-api', {
+    body: { action: 'import_session', sessionId, albumId },
+  });
+  if (error) return { ok: false, ready: false, importedCount: 0, error: error.message };
+  return {
+    ok: Boolean(data?.ok),
+    ready: Boolean(data?.ready),
+    importedCount: Number(data?.importedCount ?? 0),
+    error: data?.error ? String(data.error) : undefined,
+  };
+}
+
+async function compressImageFile(file: File, maxDimension = 1400): Promise<Blob> {
+  if (!file.type.startsWith('image/') || file.size < 350_000) return file;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return file;
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.84),
+    );
+    return blob ?? file;
+  } catch {
+    return file;
+  }
+}
+
+export async function remoteUploadAlbumPhoto(
+  householdId: string,
+  albumId: string,
+  file: File,
+): Promise<{ storagePath: string; photoUrl: string; mimeType: string }> {
+  if (!supabase) throw new Error('Supabase not configured');
+  const blob = await compressImageFile(file);
+  const mimeType = blob.type || 'image/jpeg';
+  const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
+  const id =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const storagePath = `${householdId}/${albumId}/${id}.${ext}`;
+
+  const { error } = await supabase.storage
+    .from('album-photos')
+    .upload(storagePath, blob, { contentType: mimeType, upsert: false });
+  if (error) throw new Error(error.message);
+
+  const { data } = supabase.storage.from('album-photos').getPublicUrl(storagePath);
+  return { storagePath, photoUrl: data.publicUrl, mimeType };
 }

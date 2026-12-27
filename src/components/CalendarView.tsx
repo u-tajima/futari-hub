@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Images,
   Lock,
   Pencil,
   Plus,
@@ -46,15 +47,17 @@ function getDisplayTitle(ev: CalendarEvent): string {
   return isHiddenGoogleEvent(ev) ? 'Googleの予定' : ev.title;
 }
 
-export function CalendarView() {
+export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string) => void }) {
   const {
     currentUser,
     partner,
     events,
     tasks,
+    albums,
     addEvent,
     updateEvent,
     deleteEvent,
+    addAlbum,
     connectGoogleCalendar,
     syncGoogleCalendarApi,
     disconnectGoogleCalendar,
@@ -920,6 +923,58 @@ export function CalendarView() {
                 className="w-full px-4 py-3 text-[14px] outline-none"
               />
             </div>
+
+            {/* Linked Albums (Cross-feature integration) */}
+            {editingEvent && onOpenAlbum && (
+              <div className="space-y-1.5">
+                <p className="px-1 text-[12px] font-semibold text-[#8E8E93]">関連アルバム</p>
+                <div className="overflow-hidden rounded-2xl bg-white">
+                  {albums
+                    .filter((a) => a.linked_event_id === editingEvent.id)
+                    .map((alb, idx) => (
+                      <button
+                        key={alb.id}
+                        type="button"
+                        onClick={() => {
+                          setEditorOpen(false);
+                          onOpenAlbum(alb.id);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition active:bg-[#F2F2F7] ${
+                          idx > 0 ? 'border-t border-[#E5E5EA]' : ''
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <Images className="h-4 w-4 shrink-0 text-[#0F766E]" />
+                          <span className="truncate text-[14px] font-medium text-[#1C1C1E]">
+                            {alb.title}
+                          </span>
+                        </div>
+                        <ChevronRight className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
+                      </button>
+                    ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const created = addAlbum({
+                        title: editingEvent.title,
+                        album_date: editingEvent.start_at.slice(0, 10),
+                        linked_event_id: editingEvent.id,
+                      });
+                      setEditorOpen(false);
+                      if (created) onOpenAlbum(created.id);
+                    }}
+                    className={`flex w-full items-center gap-2 px-4 py-3 text-[13px] font-semibold text-[#0F766E] transition active:bg-[#F2F2F7] ${
+                      albums.some((a) => a.linked_event_id === editingEvent.id)
+                        ? 'border-t border-[#E5E5EA]'
+                        : ''
+                    }`}
+                  >
+                    <Plus className="h-4 w-4" />
+                    この予定のアルバムを作成
+                  </button>
+                </div>
+              </div>
+            )}
           </form>
         )}
       </BottomSheet>

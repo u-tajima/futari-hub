@@ -24,13 +24,18 @@ import {
   remoteGoogleCalendarDisconnect,
   remoteGoogleCalendarSync,
   remoteGoogleCalendarUpdate,
+  remoteGooglePhotosCreateSession,
+  remoteGooglePhotosImportSession,
   remoteJoinHousehold,
   remoteStartGoogleOAuth,
   remoteSyncGoogleCalendar,
+  remoteUploadAlbumPhoto,
   type AiParsedAction,
 } from '../lib/supabaseRepo';
 import {
   PARTY_LABELS,
+  type Album,
+  type AlbumPhoto,
   type AppUser,
   type CalendarEvent,
   type ChatMessage,
@@ -67,6 +72,8 @@ interface AppContextValue {
   tasks: TaskItem[];
   notificationLogs: NotificationLog[];
   chatMessages: ChatMessage[];
+  albums: Album[];
+  albumPhotos: AlbumPhoto[];
   toastMessage: string | null;
   showToast: (msg: string) => void;
 
@@ -136,6 +143,32 @@ interface AppContextValue {
   // LINE Notify & Chat
   sendPartnerNotification: (message: string) => Promise<void>;
   sendChatMessage: (text: string, alsoNotifyLine?: boolean) => Promise<void>;
+
+  // Albums & Google Photos
+  addAlbum: (input: {
+    title: string;
+    album_date?: string | null;
+    memo?: string | null;
+    google_photos_url?: string | null;
+    linked_event_id?: string | null;
+    linked_transaction_id?: string | null;
+  }) => Album | null;
+  updateAlbum: (id: string, patch: Partial<Album>) => void;
+  deleteAlbum: (id: string) => void;
+  startGooglePhotosPicker: () => Promise<{
+    ok: boolean;
+    sessionId?: string;
+    pickerUri?: string;
+    needsReconnect?: boolean;
+    error?: string;
+  }>;
+  importGooglePhotosSession: (
+    sessionId: string,
+    albumId: string,
+  ) => Promise<{ ok: boolean; ready: boolean; importedCount: number; error?: string }>;
+  uploadLocalPhotos: (albumId: string, files: FileList | File[]) => Promise<number>;
+  deleteAlbumPhoto: (photoId: string) => void;
+  setAlbumCover: (albumId: string, photoUrl: string) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -152,6 +185,10 @@ function loadState(): PersistedState {
           chatMessages: Array.isArray(parsed.chatMessages)
             ? parsed.chatMessages
             : createInitialSeed().chatMessages,
+          albums: Array.isArray(parsed.albums) ? parsed.albums : createInitialSeed().albums,
+          albumPhotos: Array.isArray(parsed.albumPhotos)
+            ? parsed.albumPhotos
+            : createInitialSeed().albumPhotos,
         };
       }
     }
@@ -239,6 +276,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         settlements: snap.settlements,
         tasks: snap.tasks,
         chatMessages: snap.chatMessages,
+        albums: snap.albums,
+        albumPhotos: snap.albumPhotos,
       };
     });
   }, []);
@@ -272,6 +311,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
               settlements: [],
               tasks: [],
               chatMessages: [],
+              albums: [],
+              albumPhotos: [],
             }));
           }
         } catch (err) {
@@ -302,6 +343,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       'settlements',
       'tasks',
       'chat_messages',
+      'albums',
+      'album_photos',
     ];
 
     const channel = supabase.channel(`futari-household:${hhId}`);
@@ -1923,6 +1966,245 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ],
   );
 
+  const addAlbum = useCallback(
+    (input: {
+      title: string;
+      album_date?: string | null;
+      memo?: string | null;
+      google_photos_url?: string | null;
+      linked_event_id?: string | null;
+      linked_transaction_id?: string | null;
+    }) => {
+      const hhId = state.household?.id;
+      if (!hhId || !input.title.trim()) return null;
+      const nowIso = new Date().toISOString();
+      const created: Album = {
+        id: makeUuid(),
+        household_id: hhId,
+        title: input.title.trim(),
+        album_date: input.album_date || getTodayKey(),
+        memo: input.memo?.trim() || null,
+        google_photos_url: input.google_photos_url?.trim() || null,
+        cover_photo_url: null,
+        linked_event_id: input.linked_event_id || null,
+        linked_transaction_id: input.linked_transaction_id || null,
+        created_by: currentUser.id,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      setState((prev) => ({ ...prev, albums: [created, ...prev.albums] }));
+      if (isRemoteActive && supabase) {
+        runDb(supabase.from('albums').insert(created), 'albums.insert');
+      }
+      showToast('アルバムを作成しました');
+      return created;
+    },
+    [currentUser.id, isRemoteActive, showToast, state.household?.id],
+  );
+
+  const updateAlbum = useCallback(
+    (id: string, patch: Partial<Album>) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        albums: prev.albums.map((a) => (a.id === id ? { ...a, ...patch, updated_at: nowIso } : a)),
+      }));
+      if (isRemoteActive && supabase) {
+        runDb(
+          supabase.from('albums').update({ ...patch, updated_at: nowIso }).eq('id', id),
+          'albums.update',
+        );
+      }
+      showToast('アルバムを更新しました');
+    },
+    [isRemoteActive, showToast],
+  );
+
+  const deleteAlbum = useCallback(
+    (id: string) => {
+      const photosToRemove = state.albumPhotos.filter((p) => p.album_id === id);
+      setState((prev) => ({
+        ...prev,
+        albums: prev.albums.filter((a) => a.id !== id),
+        albumPhotos: prev.albumPhotos.filter((p) => p.album_id !== id),
+      }));
+      if (isRemoteActive && supabase) {
+        const paths = photosToRemove
+          .map((p) => p.storage_path)
+          .filter((s): s is string => Boolean(s));
+        if (paths.length > 0) {
+          void supabase.storage.from('album-photos').remove(paths);
+        }
+        runDb(supabase.from('albums').delete().eq('id', id), 'albums.delete');
+      }
+      showToast('アルバムを削除しました');
+    },
+    [isRemoteActive, showToast, state.albumPhotos],
+  );
+
+  const startGooglePhotosPicker = useCallback(async () => {
+    if (!isRemoteActive) {
+      showToast('Googleフォト選択は本番（LINEログイン時）で利用できます');
+      return { ok: false, error: 'デモモードでは端末からの写真追加をお試しください' };
+    }
+    const res = await remoteGooglePhotosCreateSession();
+    if (!res.ok) {
+      showToast(res.error || 'Googleフォトの起動に失敗しました');
+      return res;
+    }
+    if (res.pickerUri) {
+      openExternalLink(res.pickerUri);
+    }
+    return res;
+  }, [isRemoteActive, showToast]);
+
+  const importGooglePhotosSession = useCallback(
+    async (sessionId: string, albumId: string) => {
+      if (!isRemoteActive) {
+        return { ok: false, ready: false, importedCount: 0, error: 'デモモード非対応' };
+      }
+      const res = await remoteGooglePhotosImportSession(sessionId, albumId);
+      if (res.ok && res.ready) {
+        if (state.household?.id) await reloadRemoteHousehold(state.household.id);
+        showToast(
+          res.importedCount > 0
+            ? `Googleフォトから${res.importedCount}枚取り込みました`
+            : '新しく取り込む写真はありませんでした',
+        );
+      } else if (!res.ok && res.error) {
+        showToast(res.error);
+      }
+      return res;
+    },
+    [isRemoteActive, reloadRemoteHousehold, showToast, state.household?.id],
+  );
+
+  const uploadLocalPhotos = useCallback(
+    async (albumId: string, filesInput: FileList | File[]) => {
+      const hhId = state.household?.id;
+      if (!hhId) return 0;
+      const files = Array.from(filesInput).filter((f) => f.type.startsWith('image/'));
+      if (files.length === 0) return 0;
+
+      const targetAlbum = state.albums.find((a) => a.id === albumId);
+      let addedCount = 0;
+      let firstPhotoUrl: string | null = null;
+      const createdPhotos: AlbumPhoto[] = [];
+
+      for (const file of files.slice(0, 15)) {
+        try {
+          let photoUrl: string;
+          let storagePath: string | null = null;
+          let mimeType = file.type || 'image/jpeg';
+
+          if (isRemoteActive && supabase) {
+            const uploaded = await remoteUploadAlbumPhoto(hhId, albumId, file);
+            photoUrl = uploaded.photoUrl;
+            storagePath = uploaded.storagePath;
+            mimeType = uploaded.mimeType;
+          } else {
+            photoUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result));
+              reader.onerror = () => reject(new Error('read failed'));
+              reader.readAsDataURL(file);
+            });
+          }
+
+          const photo: AlbumPhoto = {
+            id: makeUuid(),
+            household_id: hhId,
+            album_id: albumId,
+            storage_path: storagePath,
+            photo_url: photoUrl,
+            google_media_id: null,
+            filename: file.name,
+            mime_type: mimeType,
+            taken_at: file.lastModified ? new Date(file.lastModified).toISOString() : null,
+            caption: null,
+            added_by: currentUser.id,
+            created_at: new Date().toISOString(),
+          };
+          createdPhotos.push(photo);
+          if (isRemoteActive && supabase) {
+            runDb(supabase.from('album_photos').insert(photo), 'album_photos.insert');
+          }
+          if (!firstPhotoUrl) firstPhotoUrl = photoUrl;
+          addedCount += 1;
+        } catch (err) {
+          console.error('[uploadLocalPhotos]', err);
+        }
+      }
+
+      if (createdPhotos.length > 0) {
+        setState((prev) => ({
+          ...prev,
+          albumPhotos: [...createdPhotos, ...prev.albumPhotos],
+          albums:
+            firstPhotoUrl && !targetAlbum?.cover_photo_url
+              ? prev.albums.map((a) =>
+                  a.id === albumId ? { ...a, cover_photo_url: firstPhotoUrl } : a,
+                )
+              : prev.albums,
+        }));
+        if (firstPhotoUrl && !targetAlbum?.cover_photo_url && isRemoteActive && supabase) {
+          runDb(
+            supabase
+              .from('albums')
+              .update({ cover_photo_url: firstPhotoUrl, updated_at: new Date().toISOString() })
+              .eq('id', albumId),
+            'albums.cover',
+          );
+        }
+        showToast(`${addedCount}枚の写真を追加しました`);
+      }
+      return addedCount;
+    },
+    [currentUser.id, isRemoteActive, showToast, state.albums, state.household?.id],
+  );
+
+  const deleteAlbumPhoto = useCallback(
+    (photoId: string) => {
+      const target = state.albumPhotos.find((p) => p.id === photoId);
+      if (!target) return;
+      setState((prev) => ({
+        ...prev,
+        albumPhotos: prev.albumPhotos.filter((p) => p.id !== photoId),
+      }));
+      if (isRemoteActive && supabase) {
+        if (target.storage_path) {
+          void supabase.storage.from('album-photos').remove([target.storage_path]);
+        }
+        runDb(supabase.from('album_photos').delete().eq('id', photoId), 'album_photos.delete');
+      }
+      showToast('写真を削除しました');
+    },
+    [isRemoteActive, showToast, state.albumPhotos],
+  );
+
+  const setAlbumCover = useCallback(
+    (albumId: string, photoUrl: string) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        albums: prev.albums.map((a) =>
+          a.id === albumId ? { ...a, cover_photo_url: photoUrl, updated_at: nowIso } : a,
+        ),
+      }));
+      if (isRemoteActive && supabase) {
+        runDb(
+          supabase
+            .from('albums')
+            .update({ cover_photo_url: photoUrl, updated_at: nowIso })
+            .eq('id', albumId),
+          'albums.setCover',
+        );
+      }
+      showToast('カバー写真を設定しました');
+    },
+    [isRemoteActive, showToast],
+  );
+
   const value: AppContextValue = {
     ready,
     isDemoMode: !isRemoteActive,
@@ -1940,6 +2222,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     tasks: state.tasks,
     notificationLogs: state.notificationLogs,
     chatMessages: state.chatMessages,
+    albums: state.albums,
+    albumPhotos: state.albumPhotos,
     toastMessage,
     showToast,
     createHousehold,
@@ -1976,6 +2260,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     deleteTask,
     sendPartnerNotification,
     sendChatMessage,
+    addAlbum,
+    updateAlbum,
+    deleteAlbum,
+    startGooglePhotosPicker,
+    importGooglePhotosSession,
+    uploadLocalPhotos,
+    deleteAlbumPhoto,
+    setAlbumCover,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

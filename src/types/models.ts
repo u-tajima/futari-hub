@@ -1,4 +1,4 @@
-export type TabId = 'home' | 'calendar' | 'finance' | 'tasks' | 'chat';
+export type TabId = 'home' | 'calendar' | 'finance' | 'tasks' | 'album';
 
 export type OwnerType = 'me' | 'partner' | 'both';
 export type EventRecurrence = 'none' | 'weekly' | 'monthly' | 'yearly';
@@ -163,5 +163,35 @@ export interface ChatMessage {
   body: string;
   action_summary?: string | null;
   source: 'app' | 'line';
+  created_at: string;
+}
+
+export interface Album {
+  id: string;
+  household_id: string;
+  title: string;
+  album_date: string | null; // YYYY-MM-DD
+  memo: string | null;
+  google_photos_url: string | null;
+  cover_photo_url: string | null;
+  linked_event_id: string | null;
+  linked_transaction_id: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AlbumPhoto {
+  id: string;
+  household_id: string;
+  album_id: string;
+  storage_path: string | null;
+  photo_url: string;
+  google_media_id: string | null;
+  filename: string | null;
+  mime_type: string | null;
+  taken_at: string | null;
+  caption: string | null;
+  added_by: string | null;
   created_at: string;
 }

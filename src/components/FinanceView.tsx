@@ -2,10 +2,12 @@ import { useMemo, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
+  ChevronRight,
   CreditCard,
   Delete,
   ExternalLink,
   FileSpreadsheet,
+  Images,
   Mail,
   Plus,
   Trash2,
@@ -31,16 +33,18 @@ import { BottomSheet } from './BottomSheet';
 const CATEGORIES = ['食費', '日用品', '外食', '光熱費', '交通', '住居・家具', '未分類'];
 const PARTIES: PartyId[] = ['husband', 'wife', 'house'];
 
-export function FinanceView() {
+export function FinanceView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string) => void }) {
   const {
     household,
     users,
     currentUser,
     transactions,
     settlements,
+    albums,
     addTransaction,
     updateTransaction,
     deleteTransaction,
+    addAlbum,
     executeSettlement,
     applyCsvReconciliation,
     simulateEmailAutoIngest,
@@ -773,6 +777,58 @@ export function FinanceView() {
                 </button>
               ))}
             </div>
+
+            {/* Linked Albums (Cross-feature integration) */}
+            {onOpenAlbum && (
+              <div className="space-y-1.5">
+                <p className="px-1 text-[12px] font-semibold text-[#8E8E93]">関連アルバム</p>
+                <div className="overflow-hidden rounded-2xl bg-white">
+                  {albums
+                    .filter((a) => a.linked_transaction_id === editingTx.id)
+                    .map((alb, idx) => (
+                      <button
+                        key={alb.id}
+                        type="button"
+                        onClick={() => {
+                          setEditingTx(null);
+                          onOpenAlbum(alb.id);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition active:bg-[#F2F2F7] ${
+                          idx > 0 ? 'border-t border-[#E5E5EA]' : ''
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <Images className="h-4 w-4 shrink-0 text-[#0F766E]" />
+                          <span className="truncate text-[14px] font-medium text-[#1C1C1E]">
+                            {alb.title}
+                          </span>
+                        </div>
+                        <ChevronRight className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
+                      </button>
+                    ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const created = addAlbum({
+                        title: editingTx.merchant_name || editingTx.category,
+                        album_date: editingTx.date,
+                        linked_transaction_id: editingTx.id,
+                      });
+                      setEditingTx(null);
+                      if (created) onOpenAlbum(created.id);
+                    }}
+                    className={`flex w-full items-center gap-2 px-4 py-3 text-[13px] font-semibold text-[#0F766E] transition active:bg-[#F2F2F7] ${
+                      albums.some((a) => a.linked_transaction_id === editingTx.id)
+                        ? 'border-t border-[#E5E5EA]'
+                        : ''
+                    }`}
+                  >
+                    <Plus className="h-4 w-4" />
+                    この出費のアルバムを作成
+                  </button>
+                </div>
+              </div>
+            )}
           </form>
         )}
       </BottomSheet>
