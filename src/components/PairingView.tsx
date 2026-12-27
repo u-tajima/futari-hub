@@ -3,23 +3,61 @@ import { ChevronRight } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 
 export function PairingView() {
-  const { currentUser, createHousehold, joinHousehold } = useApp();
-  const [mode, setMode] = useState<'select' | 'create' | 'join'>('select');
-  const [groupName, setGroupName] = useState(`${currentUser.display_name}たちの家`);
-  const [inviteCode, setInviteCode] = useState('');
+  const { currentUser, pendingInviteCode, createHousehold, joinHousehold } = useApp();
+  const [mode, setMode] = useState<'select' | 'create' | 'join'>(
+    pendingInviteCode ? 'join' : 'select',
+  );
+  const [partyRole, setPartyRole] = useState<'husband' | 'wife'>(
+    pendingInviteCode ? 'wife' : currentUser.party_role,
+  );
+  const [groupName, setGroupName] = useState('ふたりの家');
+  const [inviteCode, setInviteCode] = useState(pendingInviteCode ?? '');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    createHousehold(groupName);
+    setSubmitting(true);
+    await createHousehold(groupName, partyRole);
+    setSubmitting(false);
   };
 
-  const handleJoin = (e: React.FormEvent) => {
+  const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!joinHousehold(inviteCode)) {
-      setError('4文字以上の招待コードを入力してください（例: FTR-2026）');
+    setSubmitting(true);
+    const ok = await joinHousehold(inviteCode, partyRole);
+    setSubmitting(false);
+    if (!ok) {
+      setError('有効な招待コードを入力してください（例: FTR-2026）');
     }
   };
+
+  const roleSelector = (
+    <div className="rounded-2xl bg-white p-3.5">
+      <p className="mb-1.5 text-[12px] font-medium text-[#8E8E93]">あなたの役割</p>
+      <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#F2F2F7] p-0.5 text-[14px]">
+        {(
+          [
+            { id: 'husband', label: '夫' },
+            { id: 'wife', label: '妻' },
+          ] as const
+        ).map((r) => (
+          <button
+            key={r.id}
+            type="button"
+            onClick={() => setPartyRole(r.id)}
+            className={`rounded-[9px] py-1.5 transition ${
+              partyRole === r.id
+                ? 'bg-white font-semibold text-[#1C1C1E] shadow-2xs'
+                : 'text-[#8E8E93]'
+            }`}
+          >
+            {r.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 
   return (
     <div
@@ -36,7 +74,7 @@ export function PairingView() {
             ふたりのグループ設定
           </h1>
           <p className="mt-1.5 text-[14px] text-[#8E8E93]">
-            {currentUser.display_name}さんでログイン中
+            {currentUser.display_name}さんでLINEログイン済み
           </p>
         </div>
 
@@ -49,7 +87,7 @@ export function PairingView() {
             >
               <div>
                 <p className="text-[15px] font-semibold text-[#1C1C1E]">新しいグループを作成</p>
-                <p className="mt-0.5 text-[12px] text-[#8E8E93]">招待コードを発行する</p>
+                <p className="mt-0.5 text-[12px] text-[#8E8E93]">招待コードを発行してLINEで共有</p>
               </div>
               <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
             </button>
@@ -69,6 +107,7 @@ export function PairingView() {
 
         {mode === 'create' && (
           <form onSubmit={handleCreate} className="space-y-3">
+            {roleSelector}
             <div className="overflow-hidden rounded-2xl bg-white">
               <input
                 id="group-name"
@@ -91,9 +130,10 @@ export function PairingView() {
               </button>
               <button
                 type="submit"
-                className="h-11 flex-1 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
+                disabled={submitting}
+                className="h-11 flex-1 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white disabled:opacity-50"
               >
-                作成
+                {submitting ? '作成中...' : '作成'}
               </button>
             </div>
           </form>
@@ -101,6 +141,7 @@ export function PairingView() {
 
         {mode === 'join' && (
           <form onSubmit={handleJoin} className="space-y-3">
+            {roleSelector}
             <div className="overflow-hidden rounded-2xl bg-white">
               <input
                 id="invite-code"
@@ -127,9 +168,10 @@ export function PairingView() {
               </button>
               <button
                 type="submit"
-                className="h-11 flex-1 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
+                disabled={submitting}
+                className="h-11 flex-1 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white disabled:opacity-50"
               >
-                参加
+                {submitting ? '参加中...' : '参加'}
               </button>
             </div>
           </form>

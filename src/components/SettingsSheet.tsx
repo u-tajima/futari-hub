@@ -1,15 +1,18 @@
 import { useState } from 'react';
-import { ChevronRight, Copy, Send } from 'lucide-react';
+import { ChevronRight, Copy, Send, Share2 } from 'lucide-react';
+import { shareInviteViaLine } from '../lib/liff';
 import { useApp } from '../store/AppContext';
 import { BottomSheet } from './BottomSheet';
 
 export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const {
     isDemoMode,
+    inLineClient,
     household,
     currentUser,
     partner,
     notificationLogs,
+    updateMyPartyRole,
     switchActiveUser,
     leaveHouseholdForPreview,
     resetDemoData,
@@ -29,6 +32,16 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
     }
   };
 
+  const handleShareInvite = async () => {
+    if (!household) return;
+    const outcome = await shareInviteViaLine(household.invite_code, household.name);
+    showToast(
+      outcome === 'shared'
+        ? 'LINEで招待メッセージを送信しました'
+        : '招待リンクをクリップボードにコピーしました',
+    );
+  };
+
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualMessage.trim()) return;
@@ -41,10 +54,16 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
       open={open}
       onClose={onClose}
       title="設定"
-      subtitle={isDemoMode ? 'ローカルデモモード' : 'Supabase 接続中'}
+      subtitle={
+        isDemoMode
+          ? 'プレビューモード（未接続）'
+          : inLineClient
+            ? 'LINEミニアプリ接続中'
+            : 'Supabase リアルタイム同期中'
+      }
     >
       <div className="space-y-5">
-        {/* Household info */}
+        {/* Household info & LINE Share */}
         <section>
           <p className="mb-1.5 px-1 text-[12px] font-semibold text-[#8E8E93]">グループ</p>
           <div className="overflow-hidden rounded-2xl bg-white">
@@ -63,12 +82,51 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
                 <Copy className="h-3.5 w-3.5" />
               </span>
             </button>
+            <button
+              type="button"
+              onClick={handleShareInvite}
+              className="flex w-full items-center justify-between border-t border-[#E5E5EA] px-4 py-3 text-[14px] font-medium text-[#0F766E] active:bg-[#F2F2F7]"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Share2 className="h-4 w-4" />
+                LINEでパートナーを招待する
+              </span>
+              <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+            </button>
             <div className="flex items-center justify-between border-t border-[#E5E5EA] px-4 py-3 text-[14px]">
               <span className="text-[#8E8E93]">メンバー</span>
               <span className="text-[#1C1C1E]">
                 {currentUser.display_name}
-                {partner ? ` / ${partner.display_name}` : ''}
+                {partner ? ` / ${partner.display_name}` : '（招待待ち）'}
               </span>
+            </div>
+          </div>
+        </section>
+
+        {/* My Party Role */}
+        <section>
+          <p className="mb-1.5 px-1 text-[12px] font-semibold text-[#8E8E93]">立替での役割</p>
+          <div className="rounded-2xl bg-white p-3">
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#F2F2F7] p-0.5 text-[14px]">
+              {(
+                [
+                  { id: 'husband', label: '夫' },
+                  { id: 'wife', label: '妻' },
+                ] as const
+              ).map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => updateMyPartyRole(r.id)}
+                  className={`rounded-[9px] py-1.5 transition ${
+                    currentUser.party_role === r.id
+                      ? 'bg-white font-semibold text-[#1C1C1E] shadow-2xs'
+                      : 'text-[#8E8E93]'
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
             </div>
           </div>
         </section>
@@ -108,44 +166,46 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
           </div>
         </section>
 
-        {/* Demo Actions */}
-        <section>
-          <p className="mb-1.5 px-1 text-[12px] font-semibold text-[#8E8E93]">操作</p>
-          <div className="overflow-hidden rounded-2xl bg-white text-[15px]">
-            <button
-              type="button"
-              onClick={() => {
-                switchActiveUser();
-                onClose();
-              }}
-              className="flex w-full items-center justify-between px-4 py-3 text-left text-[#1C1C1E] active:bg-[#F2F2F7]"
-            >
-              <span>{partner?.display_name ?? 'パートナー'}視点に切替</span>
-              <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                leaveHouseholdForPreview();
-              }}
-              className="flex w-full items-center justify-between border-t border-[#E5E5EA] px-4 py-3 text-left text-[#1C1C1E] active:bg-[#F2F2F7]"
-            >
-              <span>ペアリング画面を確認</span>
-              <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                resetDemoData();
-                onClose();
-              }}
-              className="flex w-full items-center justify-between border-t border-[#E5E5EA] px-4 py-3 text-left text-[#D9534F] active:bg-[#F2F2F7]"
-            >
-              <span>デモデータを初期化</span>
-            </button>
-          </div>
-        </section>
+        {/* Preview-only Tools (hidden in production mode) */}
+        {isDemoMode && (
+          <section>
+            <p className="mb-1.5 px-1 text-[12px] font-semibold text-[#8E8E93]">プレビュー操作</p>
+            <div className="overflow-hidden rounded-2xl bg-white text-[15px]">
+              <button
+                type="button"
+                onClick={() => {
+                  switchActiveUser();
+                  onClose();
+                }}
+                className="flex w-full items-center justify-between px-4 py-3 text-left text-[#1C1C1E] active:bg-[#F2F2F7]"
+              >
+                <span>{partner?.display_name ?? 'パートナー'}視点に切替</span>
+                <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  leaveHouseholdForPreview();
+                }}
+                className="flex w-full items-center justify-between border-t border-[#E5E5EA] px-4 py-3 text-left text-[#1C1C1E] active:bg-[#F2F2F7]"
+              >
+                <span>ペアリング画面を確認</span>
+                <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  resetDemoData();
+                  onClose();
+                }}
+                className="flex w-full items-center justify-between border-t border-[#E5E5EA] px-4 py-3 text-left text-[#D9534F] active:bg-[#F2F2F7]"
+              >
+                <span>デモデータを初期化</span>
+              </button>
+            </div>
+          </section>
+        )}
       </div>
     </BottomSheet>
   );

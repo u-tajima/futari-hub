@@ -24,7 +24,7 @@ const TAB_TITLE: Record<TabId, string> = {
 };
 
 function AppShell() {
-  const { ready, household, currentUser, toastMessage } = useApp();
+  const { ready, household, currentUser, inLineClient, toastMessage } = useApp();
   const [activeTab, setActiveTab] = useState<TabId>('home');
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -42,10 +42,12 @@ function AppShell() {
 
   return (
     <div className="relative mx-auto flex h-dvh w-full max-w-[480px] flex-col overflow-hidden bg-[#F2F2F7] sm:shadow-2xl">
-      {/* Minimal iOS-style Navigation Bar */}
+      {/* Minimal iOS-style Navigation Bar (compact inside LINE Mini App header) */}
       <header
         className="flex shrink-0 items-center justify-between bg-[#F2F2F7]/92 px-4 pb-2 backdrop-blur-xl"
-        style={{ paddingTop: 'calc(10px + env(safe-area-inset-top, 0px))' }}
+        style={{
+          paddingTop: inLineClient ? '8px' : 'calc(10px + env(safe-area-inset-top, 0px))',
+        }}
       >
         <h1 className="text-[22px] font-bold tracking-tight text-[#1C1C1E]">
           {TAB_TITLE[activeTab]}

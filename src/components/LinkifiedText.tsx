@@ -1,4 +1,5 @@
 import { Fragment } from 'react';
+import { openExternalLink } from '../lib/liff';
 
 const URL_REGEX = /(https?:\/\/[^\s]+)/g;
 
@@ -14,8 +15,12 @@ export function LinkifiedText({ text, className = '' }: { text: string; classNam
               href={part}
               target="_blank"
               rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className="underline decoration-emerald-600/50 underline-offset-2 text-emerald-800 hover:text-emerald-950 break-all"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                openExternalLink(part);
+              }}
+              className="break-all text-[#0F766E] underline decoration-[#0F766E]/40 underline-offset-2"
             >
               {part}
             </a>

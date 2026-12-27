@@ -23,6 +23,7 @@ import {
 } from '../lib/csvReconcile';
 import { addDays, formatCurrency, formatJapaneseDate, getTodayKey } from '../lib/date';
 import { calculateSettlement } from '../lib/settlement';
+import { openExternalLink } from '../lib/liff';
 import { useApp } from '../store/AppContext';
 import { PARTY_LABELS, type PartyId, type Transaction } from '../types/models';
 import { BottomSheet } from './BottomSheet';
@@ -565,6 +566,10 @@ export function FinanceView() {
                 href={link.url}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  openExternalLink(link.url);
+                }}
                 className={`flex items-center justify-between px-4 py-3.5 transition active:bg-[#F2F2F7] ${
                   idx > 0 ? 'border-t border-[#E5E5EA]' : ''
                 }`}

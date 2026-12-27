@@ -54,12 +54,15 @@ export function CalendarView() {
     updateEvent,
     deleteEvent,
     importGoogleEvents,
+    syncGoogleCalendarByUrl,
     revealGoogleEvent,
     hideGoogleEvent,
     revealAllGoogleEvents,
   } = useApp();
 
   const today = getTodayKey();
+  const [icalUrlInput, setIcalUrlInput] = useState('');
+  const [syncingUrl, setSyncingUrl] = useState(false);
 
   // デフォルトは「週」表示
   const [viewMode, setViewMode] = useState<'week' | 'month'>('week');
@@ -90,12 +93,12 @@ export function CalendarView() {
     [tasks],
   );
 
-  const hiddenGoogleEvents = useMemo(
+  const myHiddenGoogleEvents = useMemo(
     () =>
       events
-        .filter((e) => isHiddenGoogleEvent(e))
+        .filter((e) => isHiddenGoogleEvent(e) && e.created_by === currentUser.id)
         .sort((a, b) => a.start_at.localeCompare(b.start_at)),
-    [events],
+    [events, currentUser.id],
   );
 
   const weekScheduleMap = useMemo(() => {
@@ -291,7 +294,7 @@ export function CalendarView() {
             >
               <CalendarSync className="h-3.5 w-3.5 text-[#3B6EA5]" />
               <span>Google</span>
-              {hiddenGoogleEvents.length > 0 && (
+              {myHiddenGoogleEvents.length > 0 && (
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#3B6EA5]" />
               )}
             </button>
@@ -417,7 +420,7 @@ export function CalendarView() {
                               </span>
                             </button>
 
-                            {hidden && (
+                            {hidden && ev.created_by === currentUser.id && (
                               <button
                                 type="button"
                                 onClick={() => revealGoogleEvent(ev.id)}
@@ -576,7 +579,7 @@ export function CalendarView() {
                           </div>
                         </button>
 
-                        {hidden && (
+                        {hidden && ev.created_by === currentUser.id && (
                           <button
                             type="button"
                             onClick={() => revealGoogleEvent(ev.id)}
@@ -625,30 +628,32 @@ export function CalendarView() {
         }
         footer={
           editingEvent && isHiddenGoogleEvent(editingEvent) ? (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  deleteEvent(editingEvent.id);
-                  setEditorOpen(false);
-                }}
-                aria-label="削除"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#D9534F]"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  revealGoogleEvent(editingEvent.id);
-                  setEditorOpen(false);
-                }}
-                className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
-              >
-                <Eye className="h-4 w-4" />
-                詳細をカレンダーに反映する
-              </button>
-            </div>
+            editingEvent.created_by === currentUser.id ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteEvent(editingEvent.id);
+                    setEditorOpen(false);
+                  }}
+                  aria-label="削除"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#D9534F]"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    revealGoogleEvent(editingEvent.id);
+                    setEditorOpen(false);
+                  }}
+                  className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
+                >
+                  <Eye className="h-4 w-4" />
+                  詳細をカレンダーに反映する
+                </button>
+              </div>
+            ) : undefined
           ) : (
             <div className="flex items-center gap-2">
               {editingEvent && (
@@ -692,7 +697,7 @@ export function CalendarView() {
               </p>
             </div>
 
-            {editingEvent.google_raw_title && (
+            {editingEvent.created_by === currentUser.id && editingEvent.google_raw_title && (
               <div className="rounded-2xl bg-white p-4">
                 <p className="text-[11px] font-semibold text-[#8E8E93]">
                   反映される内容（あなたのみ確認中）
@@ -859,6 +864,40 @@ export function CalendarView() {
         subtitle="反映するまでは「Googleの予定」として詳細非表示になります"
       >
         <div className="space-y-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!icalUrlInput.trim()) return;
+              setSyncingUrl(true);
+              const ok = await syncGoogleCalendarByUrl(icalUrlInput.trim());
+              setSyncingUrl(false);
+              if (ok) setIcalUrlInput('');
+            }}
+            className="space-y-2 rounded-2xl bg-white p-3.5"
+          >
+            <label htmlFor="google-ical-url" className="block text-[12px] font-medium text-[#8E8E93]">
+              Googleカレンダー iCal 非公開URL（自動同期）
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="google-ical-url"
+                name="googleIcalUrl"
+                type="url"
+                value={icalUrlInput}
+                onChange={(e) => setIcalUrlInput(e.target.value)}
+                placeholder="https://calendar.google.com/calendar/ical/..."
+                className="min-w-0 flex-1 rounded-xl bg-[#F2F2F7] px-3 py-2 text-[13px] outline-none"
+              />
+              <button
+                type="submit"
+                disabled={syncingUrl || !icalUrlInput.trim()}
+                className="shrink-0 rounded-xl bg-[#0F766E] px-3.5 py-2 text-[13px] font-semibold text-white disabled:opacity-40"
+              >
+                {syncingUrl ? '同期中' : '同期'}
+              </button>
+            </div>
+          </form>
+
           <div className="space-y-2">
             <label
               htmlFor="ics-file-input"
@@ -893,9 +932,9 @@ export function CalendarView() {
           <section>
             <div className="mb-1.5 flex items-center justify-between px-1">
               <span className="text-[12px] font-semibold text-[#8E8E93]">
-                未反映のGoogle予定 ({hiddenGoogleEvents.length})
+                未反映のGoogle予定 ({myHiddenGoogleEvents.length})
               </span>
-              {hiddenGoogleEvents.length > 0 && (
+              {myHiddenGoogleEvents.length > 0 && (
                 <button
                   type="button"
                   onClick={() => revealAllGoogleEvents()}
@@ -907,12 +946,12 @@ export function CalendarView() {
             </div>
 
             <div className="overflow-hidden rounded-2xl bg-white">
-              {hiddenGoogleEvents.length === 0 ? (
+              {myHiddenGoogleEvents.length === 0 ? (
                 <p className="px-4 py-4 text-[13px] text-[#8E8E93]">
                   未反映のGoogle予定はありません
                 </p>
               ) : (
-                hiddenGoogleEvents.map((ev, idx) => (
+                myHiddenGoogleEvents.map((ev, idx) => (
                   <div
                     key={ev.id}
                     className={`flex items-center justify-between gap-3 px-4 py-3 ${

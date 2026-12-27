@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { getTodayKey } from '../lib/date';
+import { openExternalLink } from '../lib/liff';
 import { useApp } from '../store/AppContext';
 import type { SubTask, TaskRecurrence } from '../types/models';
 import { BottomSheet } from './BottomSheet';
@@ -311,6 +312,10 @@ export function TasksView() {
                           href={task.url}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            openExternalLink(task.url!);
+                          }}
                           className="mt-1 inline-flex items-center gap-1 text-[12px] font-medium text-[#0F766E]"
                         >
                           <ExternalLink className="h-3 w-3" />

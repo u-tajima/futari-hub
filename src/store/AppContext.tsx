@@ -10,9 +10,16 @@ import {
 import { createInitialSeed, type PersistedState } from '../data/seed';
 import { addDays, getTodayKey } from '../lib/date';
 import type { ParsedGoogleEvent } from '../lib/icsParser';
-import { initLiffProfile, type LiffProfile } from '../lib/liff';
+import { initLiffSession, isLiffConfigured, type LiffSession } from '../lib/liff';
 import type { ReconcilePreviewItem } from '../lib/csvReconcile';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import {
+  authenticateWithLineIdToken,
+  fetchRemoteSnapshot,
+  remoteCreateHousehold,
+  remoteJoinHousehold,
+  remoteSyncGoogleCalendar,
+} from '../lib/supabaseRepo';
 import type {
   AppUser,
   CalendarEvent,
@@ -34,7 +41,9 @@ const STORAGE_KEY = 'futari_hub_state_v2';
 interface AppContextValue {
   ready: boolean;
   isDemoMode: boolean;
-  liffProfile: LiffProfile | null;
+  inLineClient: boolean;
+  liffSession: LiffSession | null;
+  pendingInviteCode: string | null;
   household: Household | null;
   users: AppUser[];
   currentUser: AppUser;
@@ -48,9 +57,10 @@ interface AppContextValue {
   toastMessage: string | null;
   showToast: (msg: string) => void;
 
-  // Pairing & Demo utilities
-  createHousehold: (name: string) => void;
-  joinHousehold: (inviteCode: string) => boolean;
+  // Pairing & User Role
+  createHousehold: (name: string, partyRole?: 'husband' | 'wife') => Promise<void>;
+  joinHousehold: (inviteCode: string, partyRole?: 'husband' | 'wife') => Promise<boolean>;
+  updateMyPartyRole: (role: 'husband' | 'wife') => void;
   leaveHouseholdForPreview: () => void;
   switchActiveUser: () => void;
   resetDemoData: () => void;
@@ -63,6 +73,7 @@ interface AppContextValue {
   updateEvent: (id: string, patch: Partial<CalendarEvent>) => void;
   deleteEvent: (id: string) => void;
   importGoogleEvents: (items: ParsedGoogleEvent[]) => number;
+  syncGoogleCalendarByUrl: (icalUrl: string) => Promise<boolean>;
   revealGoogleEvent: (id: string) => void;
   hideGoogleEvent: (id: string) => void;
   revealAllGoogleEvents: () => number;
@@ -124,11 +135,11 @@ function loadState(): PersistedState {
   return createInitialSeed();
 }
 
-function makeId(prefix: string): string {
+function makeUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+    return crypto.randomUUID();
   }
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function advanceDateByRecurrence(baseDate: string, rule: TaskRecurrence): string {
@@ -149,7 +160,8 @@ function advanceDateByRecurrence(baseDate: string, rule: TaskRecurrence): string
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<PersistedState>(() => loadState());
   const [ready, setReady] = useState(false);
-  const [liffProfile, setLiffProfile] = useState<LiffProfile | null>(null);
+  const [isRemoteActive, setIsRemoteActive] = useState(false);
+  const [liffSession, setLiffSession] = useState<LiffSession | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -162,52 +174,107 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
+  // Persist local demo state only when not running against Supabase
   useEffect(() => {
+    if (isRemoteActive) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
-      // storage quota fallback
+      // ignore storage quota errors
     }
-  }, [state]);
+  }, [state, isRemoteActive]);
 
+  const reloadRemoteHousehold = useCallback(async (householdId: string, me?: AppUser) => {
+    const snap = await fetchRemoteSnapshot(householdId);
+    setState((prev) => {
+      const users =
+        snap.users.length > 0 ? snap.users : me ? [me] : prev.users;
+      return {
+        ...prev,
+        household: snap.household,
+        users,
+        currentUserId: me?.id ?? prev.currentUserId,
+        events: snap.events,
+        dailyStatuses: snap.dailyStatuses,
+        transactions: snap.transactions,
+        settlements: snap.settlements,
+        tasks: snap.tasks,
+      };
+    });
+  }, []);
+
+  // Bootstrap LIFF + Supabase Auth session
   useEffect(() => {
     let active = true;
-    initLiffProfile().then((profile) => {
+
+    async function bootstrap() {
+      const session = await initLiffSession();
       if (!active) return;
-      setLiffProfile(profile);
-      setReady(true);
-    });
+      setLiffSession(session);
+
+      if (isSupabaseConfigured && isLiffConfigured && session.idToken) {
+        try {
+          const appUser = await authenticateWithLineIdToken(session.idToken);
+          if (!active) return;
+          setIsRemoteActive(true);
+
+          if (appUser.household_id) {
+            await reloadRemoteHousehold(appUser.household_id, appUser);
+          } else {
+            setState((prev) => ({
+              ...prev,
+              household: null,
+              users: [appUser],
+              currentUserId: appUser.id,
+              events: [],
+              dailyStatuses: [],
+              transactions: [],
+              settlements: [],
+              tasks: [],
+            }));
+          }
+        } catch (err) {
+          console.error('LINE -> Supabase auth failed, falling back to demo mode:', err);
+          showToast('デモモードで起動しました');
+        }
+      }
+
+      if (active) setReady(true);
+    }
+
+    void bootstrap();
     return () => {
       active = false;
     };
-  }, []);
+  }, [reloadRemoteHousehold, showToast]);
 
+  // Supabase Realtime multi-table sync when connected
   useEffect(() => {
-    if (!supabase || !state.household?.id) return;
+    if (!isRemoteActive || !supabase || !state.household?.id) return;
     const hhId = state.household.id;
+    const tables = [
+      'households',
+      'users',
+      'events',
+      'daily_statuses',
+      'transactions',
+      'settlements',
+      'tasks',
+    ];
 
-    const channel = supabase
-      .channel(`household:${hhId}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'tasks', filter: `household_id=eq.${hhId}` },
-        async () => {
-          const { data } = await supabase!
-            .from('tasks')
-            .select('*')
-            .eq('household_id', hhId)
-            .order('created_at', { ascending: false });
-          if (data) {
-            setState((prev) => ({ ...prev, tasks: data as TaskItem[] }));
-          }
-        },
-      )
-      .subscribe();
+    const channel = supabase.channel(`futari-household:${hhId}`);
+    for (const table of tables) {
+      const filter = table === 'households' ? `id=eq.${hhId}` : `household_id=eq.${hhId}`;
+      channel.on('postgres_changes', { event: '*', schema: 'public', table, filter }, () => {
+        void reloadRemoteHousehold(hhId);
+      });
+    }
+    channel.subscribe();
 
     return () => {
       supabase?.removeChannel(channel);
     };
-  }, [state.household?.id]);
+  }, [isRemoteActive, state.household?.id, reloadRemoteHousehold]);
 
   const currentUser = useMemo(() => {
     return state.users.find((u) => u.id === state.currentUserId) ?? state.users[0];
@@ -218,22 +285,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [state.users, currentUser.id]);
 
   const createHousehold = useCallback(
-    (name: string) => {
+    async (name: string, partyRole: 'husband' | 'wife' = 'husband') => {
+      if (isRemoteActive) {
+        try {
+          const hh = await remoteCreateHousehold(name, partyRole);
+          await reloadRemoteHousehold(hh.id);
+          showToast(`グループを作成しました（${hh.invite_code}）`);
+          return;
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'グループ作成に失敗しました');
+          return;
+        }
+      }
+
       const code = `FTR-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
       const newHousehold: Household = {
-        id: makeId('hh'),
+        id: makeUuid(),
         name: name.trim() || 'ふたりの家',
         invite_code: code,
         shared_account_links: [
           {
-            id: makeId('link'),
+            id: makeUuid(),
             label: '共通口座 (住信SBI)',
             institution: '住信SBIネット銀行',
             url: 'https://www.netbk.co.jp/contents/',
             kind: 'bank',
           },
           {
-            id: makeId('link'),
+            id: makeUuid(),
             label: '共通カード (Vpass)',
             institution: '三井住友カード',
             url: 'https://www.smbc-card.com/mem/index.jsp',
@@ -246,17 +325,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setState((prev) => ({
         ...prev,
         household: newHousehold,
-        users: prev.users.map((u) => ({ ...u, household_id: newHousehold.id })),
+        users: prev.users.map((u) =>
+          u.id === prev.currentUserId
+            ? { ...u, household_id: newHousehold.id, party_role: partyRole }
+            : { ...u, household_id: newHousehold.id },
+        ),
       }));
       showToast(`グループを作成しました（${code}）`);
     },
-    [showToast],
+    [isRemoteActive, reloadRemoteHousehold, showToast],
   );
 
   const joinHousehold = useCallback(
-    (inviteCode: string) => {
+    async (inviteCode: string, partyRole: 'husband' | 'wife' = 'wife') => {
       const cleaned = inviteCode.trim().toUpperCase();
       if (cleaned.length < 4) return false;
+
+      if (isRemoteActive) {
+        try {
+          const hhId = await remoteJoinHousehold(cleaned, partyRole);
+          await reloadRemoteHousehold(hhId);
+          showToast('グループに参加しました');
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
       const seed = createInitialSeed();
       setState((prev) => ({
         ...seed,
@@ -269,7 +364,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
       showToast('グループに参加しました');
       return true;
     },
-    [showToast],
+    [isRemoteActive, reloadRemoteHousehold, showToast],
+  );
+
+  const updateMyPartyRole = useCallback(
+    (role: 'husband' | 'wife') => {
+      const color = role === 'wife' ? '#D97757' : '#0F766E';
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === prev.currentUserId ? { ...u, party_role: role, accent_color: color } : u,
+        ),
+      }));
+      if (isRemoteActive && supabase) {
+        void supabase
+          .from('users')
+          .update({ party_role: role, accent_color: color })
+          .eq('id', currentUser.id);
+      }
+      showToast(`役割を「${role === 'husband' ? '夫' : '妻'}」に変更しました`);
+    },
+    [currentUser.id, isRemoteActive, showToast],
   );
 
   const leaveHouseholdForPreview = useCallback(() => {
@@ -295,47 +410,70 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const updateDailyStatus = useCallback(
     (patch: { dinner_needed?: boolean | null; return_time?: string | null }) => {
       const today = getTodayKey();
+      const hhId = state.household?.id;
+      if (!hhId) return;
+
+      const existing = state.dailyStatuses.find(
+        (s) => s.user_id === currentUser.id && s.target_date === today,
+      );
+      const nextStatus: DailyStatus = existing
+        ? { ...existing, ...patch }
+        : {
+            id: makeUuid(),
+            household_id: hhId,
+            user_id: currentUser.id,
+            target_date: today,
+            dinner_needed: patch.dinner_needed ?? null,
+            return_time: patch.return_time ?? null,
+          };
+
       setState((prev) => {
-        if (!prev.household) return prev;
         const idx = prev.dailyStatuses.findIndex(
           (s) => s.user_id === prev.currentUserId && s.target_date === today,
         );
         if (idx >= 0) {
           const updated = [...prev.dailyStatuses];
-          updated[idx] = { ...updated[idx], ...patch };
+          updated[idx] = nextStatus;
           return { ...prev, dailyStatuses: updated };
         }
-        const created: DailyStatus = {
-          id: makeId('st'),
-          household_id: prev.household.id,
-          user_id: prev.currentUserId,
-          target_date: today,
-          dinner_needed: patch.dinner_needed ?? null,
-          return_time: patch.return_time ?? null,
-        };
-        return { ...prev, dailyStatuses: [...prev.dailyStatuses, created] };
+        return { ...prev, dailyStatuses: [...prev.dailyStatuses, nextStatus] };
       });
+
+      if (isRemoteActive && supabase) {
+        void supabase.from('daily_statuses').upsert(
+          {
+            household_id: hhId,
+            user_id: currentUser.id,
+            target_date: today,
+            dinner_needed: nextStatus.dinner_needed,
+            return_time: nextStatus.return_time,
+          },
+          { onConflict: 'user_id,target_date' },
+        );
+      }
     },
-    [],
+    [currentUser.id, isRemoteActive, state.dailyStatuses, state.household?.id],
   );
 
   const addEvent = useCallback(
     (event: Omit<CalendarEvent, 'id' | 'household_id' | 'created_by'>) => {
-      setState((prev) => {
-        if (!prev.household) return prev;
-        const created: CalendarEvent = {
-          ...event,
-          id: makeId('ev'),
-          household_id: prev.household.id,
-          created_by: prev.currentUserId,
-          source: event.source ?? 'app',
-          is_details_revealed: event.is_details_revealed ?? true,
-        };
-        return { ...prev, events: [...prev.events, created] };
-      });
+      const hhId = state.household?.id;
+      if (!hhId) return;
+      const created: CalendarEvent = {
+        ...event,
+        id: makeUuid(),
+        household_id: hhId,
+        created_by: currentUser.id,
+        source: event.source ?? 'app',
+        is_details_revealed: event.is_details_revealed ?? true,
+      };
+      setState((prev) => ({ ...prev, events: [...prev.events, created] }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('events').insert(created);
+      }
       showToast('予定を追加しました');
     },
-    [showToast],
+    [currentUser.id, isRemoteActive, showToast, state.household?.id],
   );
 
   const updateEvent = useCallback(
@@ -344,9 +482,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...prev,
         events: prev.events.map((e) => (e.id === id ? { ...e, ...patch } : e)),
       }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('events').update(patch).eq('id', id);
+      }
       showToast('予定を更新しました');
     },
-    [showToast],
+    [isRemoteActive, showToast],
   );
 
   const deleteEvent = useCallback(
@@ -355,135 +496,181 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...prev,
         events: prev.events.filter((e) => e.id !== id),
       }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('events').delete().eq('id', id);
+      }
       showToast('予定を削除しました');
     },
-    [showToast],
+    [isRemoteActive, showToast],
   );
 
   const importGoogleEvents = useCallback(
     (items: ParsedGoogleEvent[]) => {
-      if (items.length === 0) return 0;
-      let addedCount = 0;
+      const hhId = state.household?.id;
+      if (!hhId || items.length === 0) return 0;
 
-      setState((prev) => {
-        if (!prev.household) return prev;
-        const existingSignatures = new Set(
-          prev.events
-            .filter((e) => e.source === 'google')
-            .map((e) => `${e.start_at}|${e.google_raw_title ?? e.title}`),
-        );
+      const existingSignatures = new Set(
+        state.events
+          .filter((e) => e.source === 'google')
+          .map((e) => `${e.start_at}|${e.google_raw_title ?? e.title}`),
+      );
 
-        const created: CalendarEvent[] = [];
-        for (const item of items) {
-          const sig = `${item.startAt}|${item.title}`;
-          if (existingSignatures.has(sig)) continue;
-          existingSignatures.add(sig);
-          created.push({
-            id: makeId('ev-g'),
-            household_id: prev.household.id,
-            title: 'Googleの予定',
-            owner_type: 'me',
-            created_by: prev.currentUserId,
-            start_at: item.startAt,
-            end_at: item.endAt,
-            is_all_day: item.isAllDay,
-            recurrence_rule: 'none',
-            memo: null,
-            source: 'google',
-            google_raw_title: item.title,
-            google_raw_memo: item.memo,
-            is_details_revealed: false,
-          });
+      const created: CalendarEvent[] = [];
+      for (const item of items) {
+        const sig = `${item.startAt}|${item.title}`;
+        if (existingSignatures.has(sig)) continue;
+        existingSignatures.add(sig);
+        created.push({
+          id: makeUuid(),
+          household_id: hhId,
+          title: 'Googleの予定',
+          owner_type: 'me',
+          created_by: currentUser.id,
+          start_at: item.startAt,
+          end_at: item.endAt,
+          is_all_day: item.isAllDay,
+          recurrence_rule: 'none',
+          memo: null,
+          source: 'google',
+          google_raw_title: item.title,
+          google_raw_memo: item.memo,
+          is_details_revealed: false,
+        });
+      }
+
+      if (created.length > 0) {
+        setState((prev) => ({ ...prev, events: [...prev.events, ...created] }));
+        if (isRemoteActive && supabase) {
+          void supabase.from('events').insert(created);
         }
-        addedCount = created.length;
-        if (created.length === 0) return prev;
-        return { ...prev, events: [...prev.events, ...created] };
-      });
+      }
 
       showToast(
-        addedCount > 0
-          ? `Googleカレンダーから${addedCount}件読み込みました（詳細非表示）`
+        created.length > 0
+          ? `Googleカレンダーから${created.length}件読み込みました（詳細非表示）`
           : '新しいGoogle予定はありませんでした',
       );
-      return addedCount;
+      return created.length;
     },
-    [showToast],
+    [currentUser.id, isRemoteActive, showToast, state.events, state.household?.id],
+  );
+
+  const syncGoogleCalendarByUrl = useCallback(
+    async (icalUrl: string) => {
+      if (!isRemoteActive) {
+        showToast('URL自動同期はSupabase接続時に利用できます（.ics読込はすぐ使えます）');
+        return false;
+      }
+      try {
+        const count = await remoteSyncGoogleCalendar(icalUrl);
+        if (state.household?.id) await reloadRemoteHousehold(state.household.id);
+        showToast(
+          count > 0
+            ? `Googleカレンダーから${count}件取り込みました（詳細非表示）`
+            : '新しい予定はありませんでした',
+        );
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Google同期に失敗しました');
+        return false;
+      }
+    },
+    [isRemoteActive, reloadRemoteHousehold, showToast, state.household?.id],
   );
 
   const revealGoogleEvent = useCallback(
     (id: string) => {
+      const target = state.events.find((e) => e.id === id);
+      if (!target || target.source !== 'google') return;
+      const patch = {
+        title: target.google_raw_title || target.title,
+        memo: target.google_raw_memo ?? target.memo,
+        is_details_revealed: true,
+      };
       setState((prev) => ({
         ...prev,
-        events: prev.events.map((e) => {
-          if (e.id !== id || e.source !== 'google') return e;
-          return {
-            ...e,
-            title: e.google_raw_title || e.title,
-            memo: e.google_raw_memo ?? e.memo,
-            is_details_revealed: true,
-          };
-        }),
+        events: prev.events.map((e) => (e.id === id ? { ...e, ...patch } : e)),
       }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('events').update(patch).eq('id', id);
+      }
       showToast('Googleの予定詳細を反映しました');
     },
-    [showToast],
+    [isRemoteActive, showToast, state.events],
   );
 
   const hideGoogleEvent = useCallback(
     (id: string) => {
+      const patch = { title: 'Googleの予定', memo: null, is_details_revealed: false };
       setState((prev) => ({
         ...prev,
-        events: prev.events.map((e) => {
-          if (e.id !== id || e.source !== 'google') return e;
-          return {
-            ...e,
-            title: 'Googleの予定',
-            memo: null,
-            is_details_revealed: false,
-          };
-        }),
+        events: prev.events.map((e) => (e.id === id ? { ...e, ...patch } : e)),
       }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('events').update(patch).eq('id', id);
+      }
       showToast('予定の詳細を非表示に戻しました');
     },
-    [showToast],
+    [isRemoteActive, showToast],
   );
 
   const revealAllGoogleEvents = useCallback(() => {
-    let count = 0;
+    const targets = state.events.filter(
+      (e) => e.source === 'google' && !e.is_details_revealed && e.created_by === currentUser.id,
+    );
+    if (targets.length === 0) {
+      showToast('未反映の自分のGoogle予定はありません');
+      return 0;
+    }
+    const targetIds = new Set(targets.map((t) => t.id));
     setState((prev) => ({
       ...prev,
-      events: prev.events.map((e) => {
-        if (e.source !== 'google' || e.is_details_revealed) return e;
-        count += 1;
-        return {
-          ...e,
-          title: e.google_raw_title || e.title,
-          memo: e.google_raw_memo ?? e.memo,
-          is_details_revealed: true,
-        };
-      }),
+      events: prev.events.map((e) =>
+        targetIds.has(e.id)
+          ? {
+              ...e,
+              title: e.google_raw_title || e.title,
+              memo: e.google_raw_memo ?? e.memo,
+              is_details_revealed: true,
+            }
+          : e,
+      ),
     }));
-    showToast(count > 0 ? `${count}件のGoogle予定詳細を反映しました` : '未反映のGoogle予定はありません');
-    return count;
-  }, [showToast]);
+    if (isRemoteActive && supabase) {
+      for (const t of targets) {
+        void supabase
+          .from('events')
+          .update({
+            title: t.google_raw_title || t.title,
+            memo: t.google_raw_memo ?? t.memo,
+            is_details_revealed: true,
+          })
+          .eq('id', t.id);
+      }
+    }
+    showToast(`${targets.length}件のGoogle予定詳細を反映しました`);
+    return targets.length;
+  }, [currentUser.id, isRemoteActive, showToast, state.events]);
 
   const addTransaction = useCallback(
     (tx: Omit<Transaction, 'id' | 'household_id' | 'created_at' | 'updated_at'>) => {
+      const hhId = state.household?.id;
+      if (!hhId) return;
       const nowIso = new Date().toISOString();
-      setState((prev) => {
-        if (!prev.household) return prev;
-        const created: Transaction = {
-          ...tx,
-          id: makeId('tx'),
-          household_id: prev.household.id,
-          created_at: nowIso,
-          updated_at: nowIso,
-        };
-        return { ...prev, transactions: [created, ...prev.transactions] };
-      });
+      const created: Transaction = {
+        ...tx,
+        id: makeUuid(),
+        household_id: hhId,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      setState((prev) => ({ ...prev, transactions: [created, ...prev.transactions] }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('transactions').insert(created);
+      }
       showToast('明細を記録しました');
     },
-    [showToast],
+    [isRemoteActive, showToast, state.household?.id],
   );
 
   const updateTransaction = useCallback(
@@ -495,9 +682,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           t.id === id ? { ...t, ...patch, updated_at: nowIso } : t,
         ),
       }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('transactions').update({ ...patch, updated_at: nowIso }).eq('id', id);
+      }
       showToast('明細を更新しました');
     },
-    [showToast],
+    [isRemoteActive, showToast],
   );
 
   const deleteTransaction = useCallback(
@@ -506,9 +696,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...prev,
         transactions: prev.transactions.filter((t) => t.id !== id),
       }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('transactions').delete().eq('id', id);
+      }
       showToast('明細を削除しました');
     },
-    [showToast],
+    [isRemoteActive, showToast],
   );
 
   const executeSettlement = useCallback(
@@ -518,43 +711,55 @@ export function AppProvider({ children }: { children: ReactNode }) {
       transactionIds: string[];
       note?: string;
     }) => {
+      const hhId = state.household?.id;
+      if (!hhId) return;
       const nowIso = new Date().toISOString();
       const idSet = new Set(params.transactionIds);
-      setState((prev) => {
-        if (!prev.household) return prev;
-        const record: SettlementRecord = {
-          id: makeId('settle'),
-          household_id: prev.household.id,
-          from_user_id: null,
-          to_user_id: null,
-          transfers: params.transfers,
-          amount: params.amount,
-          transaction_count: params.transactionIds.length,
-          note: params.note?.trim() || '立替精算',
-          settled_at: nowIso,
-        };
-        return {
-          ...prev,
-          transactions: prev.transactions.map((t) =>
-            idSet.has(t.id) ? { ...t, is_settled: true, settled_at: nowIso, updated_at: nowIso } : t,
-          ),
-          settlements: [record, ...prev.settlements],
-        };
-      });
+      const record: SettlementRecord = {
+        id: makeUuid(),
+        household_id: hhId,
+        from_user_id: null,
+        to_user_id: null,
+        transfers: params.transfers,
+        amount: params.amount,
+        transaction_count: params.transactionIds.length,
+        note: params.note?.trim() || '立替精算',
+        settled_at: nowIso,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        transactions: prev.transactions.map((t) =>
+          idSet.has(t.id) ? { ...t, is_settled: true, settled_at: nowIso, updated_at: nowIso } : t,
+        ),
+        settlements: [record, ...prev.settlements],
+      }));
+
+      if (isRemoteActive && supabase) {
+        void supabase
+          .from('transactions')
+          .update({ is_settled: true, settled_at: nowIso })
+          .in('id', params.transactionIds);
+        void supabase.from('settlements').insert(record);
+      }
       showToast('精算済みに更新しました');
     },
-    [showToast],
+    [isRemoteActive, showToast, state.household?.id],
   );
 
   const applyCsvReconciliation = useCallback(
     (items: ReconcilePreviewItem[]) => {
+      const hhId = state.household?.id;
+      if (!hhId) return { updated: 0, created: 0, skipped: 0 };
       const nowIso = new Date().toISOString();
       let updated = 0;
       let created = 0;
       let skipped = 0;
 
+      const updatedPatches: { id: string; patch: Partial<Transaction> }[] = [];
+      const newRecords: Transaction[] = [];
+
       setState((prev) => {
-        if (!prev.household) return prev;
         const nextTransactions = [...prev.transactions];
 
         for (const item of items) {
@@ -566,22 +771,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (item.action === 'match' && item.matchedTransaction) {
             const idx = nextTransactions.findIndex((t) => t.id === item.matchedTransaction!.id);
             if (idx >= 0) {
-              nextTransactions[idx] = {
-                ...nextTransactions[idx],
+              const patch: Partial<Transaction> = {
                 merchant_name: item.row.merchantName,
                 date: item.row.date,
                 status: 'confirmed',
                 import_hash: item.row.importHash,
                 updated_at: nowIso,
               };
+              nextTransactions[idx] = { ...nextTransactions[idx], ...patch };
+              updatedPatches.push({ id: item.matchedTransaction.id, patch });
               updated += 1;
               continue;
             }
           }
 
-          nextTransactions.unshift({
-            id: makeId('tx'),
-            household_id: prev.household.id,
+          const record: Transaction = {
+            id: makeUuid(),
+            household_id: hhId,
             date: item.row.date,
             amount: item.row.amount,
             merchant_name: item.row.merchantName,
@@ -598,90 +804,111 @@ export function AppProvider({ children }: { children: ReactNode }) {
             import_hash: item.row.importHash,
             created_at: nowIso,
             updated_at: nowIso,
-          });
+          };
+          nextTransactions.unshift(record);
+          newRecords.push(record);
           created += 1;
         }
 
         return { ...prev, transactions: nextTransactions };
       });
 
+      if (isRemoteActive && supabase) {
+        for (const up of updatedPatches) {
+          void supabase.from('transactions').update(up.patch).eq('id', up.id);
+        }
+        if (newRecords.length > 0) {
+          void supabase.from('transactions').insert(newRecords);
+        }
+      }
+
       showToast(`CSV確定: 更新${updated}件 / 新規${created}件 / スキップ${skipped}件`);
       return { updated, created, skipped };
     },
-    [showToast],
+    [isRemoteActive, showToast, state.household?.id],
   );
 
   const simulateEmailAutoIngest = useCallback(() => {
+    const hhId = state.household?.id;
+    if (!hhId) return;
     const today = getTodayKey();
     const nowIso = new Date().toISOString();
     const sampleAmounts = [1580, 2940, 5200, 890];
     const amount = sampleAmounts[Math.floor(Math.random() * sampleAmounts.length)];
 
-    setState((prev) => {
-      if (!prev.household) return prev;
-      const created: Transaction = {
-        id: makeId('tx'),
-        household_id: prev.household.id,
-        date: today,
-        amount,
-        merchant_name: 'Visa加盟店',
-        category: '未分類',
-        memo: '速報メール自動取込',
-        payer_party: 'house',
-        bearer_party: 'house',
-        payer_type: 'shared_account',
-        paid_by: null,
-        split_ratio_me: 50,
-        is_settled: true,
-        source: 'email_auto',
-        status: 'provisional',
-        import_hash: null,
-        created_at: nowIso,
-        updated_at: nowIso,
-      };
-      return { ...prev, transactions: [created, ...prev.transactions] };
-    });
+    const created: Transaction = {
+      id: makeUuid(),
+      household_id: hhId,
+      date: today,
+      amount,
+      merchant_name: 'Visa加盟店',
+      category: '未分類',
+      memo: '速報メール自動取込',
+      payer_party: 'house',
+      bearer_party: 'house',
+      payer_type: 'shared_account',
+      paid_by: null,
+      split_ratio_me: 50,
+      is_settled: true,
+      source: 'email_auto',
+      status: 'provisional',
+      import_hash: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    setState((prev) => ({ ...prev, transactions: [created, ...prev.transactions] }));
+    if (isRemoteActive && supabase) {
+      void supabase.from('transactions').insert(created);
+    }
     showToast(`速報メールから ¥${amount.toLocaleString('ja-JP')} を仮計上しました`);
-  }, [showToast]);
+  }, [isRemoteActive, showToast, state.household?.id]);
 
   const updateSharedLinks = useCallback(
     (links: SharedAccountLink[]) => {
-      setState((prev) => {
-        if (!prev.household) return prev;
-        return {
-          ...prev,
-          household: { ...prev.household, shared_account_links: links },
-        };
-      });
+      const hhId = state.household?.id;
+      if (!hhId) return;
+      setState((prev) => ({
+        ...prev,
+        household: prev.household ? { ...prev.household, shared_account_links: links } : null,
+      }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('households').update({ shared_account_links: links }).eq('id', hhId);
+      }
       showToast('共通口座リンクを更新しました');
     },
-    [showToast],
+    [isRemoteActive, showToast, state.household?.id],
   );
 
   const recordSharedBalance = useCallback(
     (balance: number, note?: string) => {
+      const hh = state.household;
+      if (!hh) return;
       const today = getTodayKey();
       const month = today.slice(0, 7);
-      setState((prev) => {
-        if (!prev.household) return prev;
-        const snapshots = [
-          {
-            id: makeId('snap'),
-            month,
-            balance,
-            recordedAt: new Date().toISOString(),
-            note: note?.trim() || undefined,
-          },
-          ...prev.household.shared_balance_snapshots.filter((s) => s.month !== month),
-        ];
-        return {
-          ...prev,
-          household: { ...prev.household, shared_balance_snapshots: snapshots },
-        };
-      });
+      const snapshots = [
+        {
+          id: makeUuid(),
+          month,
+          balance,
+          recordedAt: new Date().toISOString(),
+          note: note?.trim() || undefined,
+        },
+        ...hh.shared_balance_snapshots.filter((s) => s.month !== month),
+      ];
+      setState((prev) => ({
+        ...prev,
+        household: prev.household ? { ...prev.household, shared_balance_snapshots: snapshots } : null,
+      }));
+      if (isRemoteActive && supabase) {
+        void supabase
+          .from('households')
+          .update({ shared_balance_snapshots: snapshots })
+          .eq('id', hh.id);
+      }
       showToast('共通口座残高を記録しました');
     },
-    [showToast],
+    [isRemoteActive, showToast, state.household],
   );
 
   const addTask = useCallback(
@@ -695,83 +922,98 @@ export function AppProvider({ children }: { children: ReactNode }) {
       url?: string | null;
       memo?: string | null;
     }) => {
-      setState((prev) => {
-        if (!prev.household) return prev;
-        const created: TaskItem = {
-          id: makeId('task'),
-          household_id: prev.household.id,
-          list_type: task.list_type,
-          title: task.title.trim(),
-          assignee_id: task.assignee_id ?? null,
-          due_date: task.due_date ?? null,
-          is_completed: false,
-          completed_by: null,
-          completed_at: null,
-          recurrence_rule: task.recurrence_rule ?? 'none',
-          subtasks: task.subtasks ?? [],
-          url: task.url?.trim() || null,
-          memo: task.memo?.trim() || null,
-          created_at: new Date().toISOString(),
-        };
-        return { ...prev, tasks: [created, ...prev.tasks] };
-      });
+      const hhId = state.household?.id;
+      if (!hhId) return;
+      const created: TaskItem = {
+        id: makeUuid(),
+        household_id: hhId,
+        list_type: task.list_type,
+        title: task.title.trim(),
+        assignee_id: task.assignee_id ?? null,
+        due_date: task.due_date ?? null,
+        is_completed: false,
+        completed_by: null,
+        completed_at: null,
+        recurrence_rule: task.recurrence_rule ?? 'none',
+        subtasks: task.subtasks ?? [],
+        url: task.url?.trim() || null,
+        memo: task.memo?.trim() || null,
+        created_at: new Date().toISOString(),
+      };
+      setState((prev) => ({ ...prev, tasks: [created, ...prev.tasks] }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('tasks').insert(created);
+      }
       showToast('タスクを追加しました');
     },
-    [showToast],
+    [isRemoteActive, showToast, state.household?.id],
   );
 
-  const toggleTaskComplete = useCallback((id: string) => {
-    const nowIso = new Date().toISOString();
-    const today = getTodayKey();
-    setState((prev) => ({
-      ...prev,
-      tasks: prev.tasks.map((task) => {
-        if (task.id !== id) return task;
-        const nextCompleted = !task.is_completed;
-        if (task.list_type === 'routine' && nextCompleted && task.recurrence_rule !== 'none') {
-          return {
-            ...task,
-            is_completed: false,
-            completed_by: prev.currentUserId,
-            completed_at: nowIso,
-            due_date: advanceDateByRecurrence(task.due_date ?? today, task.recurrence_rule),
-          };
-        }
-        return {
-          ...task,
-          is_completed: nextCompleted,
-          completed_by: nextCompleted ? prev.currentUserId : null,
-          completed_at: nextCompleted ? nowIso : null,
-        };
-      }),
-    }));
-  }, []);
+  const toggleTaskComplete = useCallback(
+    (id: string) => {
+      const target = state.tasks.find((t) => t.id === id);
+      if (!target) return;
+      const nowIso = new Date().toISOString();
+      const today = getTodayKey();
+      const nextCompleted = !target.is_completed;
+
+      const patch: Partial<TaskItem> =
+        target.list_type === 'routine' && nextCompleted && target.recurrence_rule !== 'none'
+          ? {
+              is_completed: false,
+              completed_by: currentUser.id,
+              completed_at: nowIso,
+              due_date: advanceDateByRecurrence(target.due_date ?? today, target.recurrence_rule),
+            }
+          : {
+              is_completed: nextCompleted,
+              completed_by: nextCompleted ? currentUser.id : null,
+              completed_at: nextCompleted ? nowIso : null,
+            };
+
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+      }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('tasks').update(patch).eq('id', id);
+      }
+    },
+    [currentUser.id, isRemoteActive, state.tasks],
+  );
 
   const reviveShoppingTask = useCallback(
     (id: string) => {
+      const patch = { is_completed: false, completed_by: null, completed_at: null };
       setState((prev) => ({
         ...prev,
-        tasks: prev.tasks.map((t) =>
-          t.id === id ? { ...t, is_completed: false, completed_by: null, completed_at: null } : t,
-        ),
+        tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
       }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('tasks').update(patch).eq('id', id);
+      }
       showToast('買い物リストに戻しました');
     },
-    [showToast],
+    [isRemoteActive, showToast],
   );
 
-  const toggleSubtask = useCallback((taskId: string, subtaskId: string) => {
-    setState((prev) => ({
-      ...prev,
-      tasks: prev.tasks.map((t) => {
-        if (t.id !== taskId) return t;
-        return {
-          ...t,
-          subtasks: t.subtasks.map((st) => (st.id === subtaskId ? { ...st, done: !st.done } : st)),
-        };
-      }),
-    }));
-  }, []);
+  const toggleSubtask = useCallback(
+    (taskId: string, subtaskId: string) => {
+      const target = state.tasks.find((t) => t.id === taskId);
+      if (!target) return;
+      const subtasks = target.subtasks.map((st) =>
+        st.id === subtaskId ? { ...st, done: !st.done } : st,
+      );
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, subtasks } : t)),
+      }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('tasks').update({ subtasks }).eq('id', taskId);
+      }
+    },
+    [isRemoteActive, state.tasks],
+  );
 
   const updateTask = useCallback(
     (id: string, patch: Partial<TaskItem>) => {
@@ -779,9 +1021,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...prev,
         tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
       }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('tasks').update(patch).eq('id', id);
+      }
       showToast('タスクを更新しました');
     },
-    [showToast],
+    [isRemoteActive, showToast],
   );
 
   const deleteTask = useCallback(
@@ -790,9 +1035,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...prev,
         tasks: prev.tasks.filter((t) => t.id !== id),
       }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('tasks').delete().eq('id', id);
+      }
       showToast('タスクを削除しました');
     },
-    [showToast],
+    [isRemoteActive, showToast],
   );
 
   const sendPartnerNotification = useCallback(
@@ -801,7 +1049,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const trimmed = message.trim();
       if (!trimmed) return;
 
-      if (supabase && partner?.line_user_id) {
+      if (isRemoteActive && supabase && partner?.line_user_id) {
         try {
           const fnName =
             (import.meta.env.VITE_LINE_NOTIFY_FUNCTION as string | undefined) || 'line-notify';
@@ -813,12 +1061,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
             },
           });
         } catch (err) {
-          console.warn('LINE notify edge function failed, logging locally:', err);
+          console.warn('LINE notify edge function failed:', err);
         }
       }
 
       const log: NotificationLog = {
-        id: makeId('notif'),
+        id: makeUuid(),
         sentAt: new Date().toISOString(),
         recipientName: targetName,
         message: trimmed,
@@ -830,13 +1078,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }));
       showToast(`${targetName}へLINE通知を送信しました`);
     },
-    [currentUser.display_name, partner?.display_name, partner?.line_user_id, showToast],
+    [currentUser.display_name, isRemoteActive, partner?.display_name, partner?.line_user_id, showToast],
   );
 
   const value: AppContextValue = {
     ready,
-    isDemoMode: !isSupabaseConfigured,
-    liffProfile,
+    isDemoMode: !isRemoteActive,
+    inLineClient: liffSession?.inLineClient ?? false,
+    liffSession,
+    pendingInviteCode: liffSession?.inviteCodeFromUrl ?? null,
     household: state.household,
     users: state.users,
     currentUser,
@@ -851,6 +1101,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     showToast,
     createHousehold,
     joinHousehold,
+    updateMyPartyRole,
     leaveHouseholdForPreview,
     switchActiveUser,
     resetDemoData,
@@ -859,6 +1110,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     updateEvent,
     deleteEvent,
     importGoogleEvents,
+    syncGoogleCalendarByUrl,
     revealGoogleEvent,
     hideGoogleEvent,
     revealAllGoogleEvents,

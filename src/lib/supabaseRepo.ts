@@ -1,0 +1,171 @@
+import type {
+  AppUser,
+  CalendarEvent,
+  DailyStatus,
+  Household,
+  PartyId,
+  SettlementRecord,
+  TaskItem,
+  Transaction,
+} from '../types/models';
+import { supabase } from './supabase';
+
+export interface RemoteSnapshot {
+  household: Household | null;
+  users: AppUser[];
+  events: CalendarEvent[];
+  dailyStatuses: DailyStatus[];
+  transactions: Transaction[];
+  settlements: SettlementRecord[];
+  tasks: TaskItem[];
+}
+
+export async function authenticateWithLineIdToken(idToken: string): Promise<AppUser> {
+  if (!supabase) throw new Error('Supabase is not configured');
+
+  const { data, error } = await supabase.functions.invoke('line-auth', {
+    body: { idToken },
+  });
+
+  if (error || !data?.access_token || !data?.refresh_token || !data?.user) {
+    throw new Error(error?.message || data?.error || 'LINE authentication failed');
+  }
+
+  const { error: sessionErr } = await supabase.auth.setSession({
+    access_token: data.access_token,
+    refresh_token: data.refresh_token,
+  });
+  if (sessionErr) throw sessionErr;
+
+  return normalizeUser(data.user);
+}
+
+function normalizeUser(raw: Record<string, unknown>): AppUser {
+  return {
+    id: String(raw.id),
+    household_id: raw.household_id ? String(raw.household_id) : null,
+    line_user_id: String(raw.line_user_id ?? ''),
+    display_name: String(raw.display_name ?? 'メンバー'),
+    party_role: raw.party_role === 'wife' ? 'wife' : 'husband',
+    avatar_url: raw.avatar_url ? String(raw.avatar_url) : null,
+    accent_color: String(raw.accent_color ?? (raw.party_role === 'wife' ? '#D97757' : '#0F766E')),
+  };
+}
+
+function normalizeTransaction(raw: Record<string, unknown>): Transaction {
+  const payerParty = (raw.payer_party as PartyId | undefined) ??
+    (raw.payer_type === 'shared_account' ? 'house' : 'husband');
+  const bearerParty = (raw.bearer_party as PartyId | undefined) ?? 'house';
+  return {
+    id: String(raw.id),
+    household_id: String(raw.household_id),
+    date: String(raw.date),
+    amount: Number(raw.amount ?? 0),
+    merchant_name: raw.merchant_name ? String(raw.merchant_name) : null,
+    category: String(raw.category ?? '未分類'),
+    memo: raw.memo ? String(raw.memo) : null,
+    payer_party: payerParty,
+    bearer_party: bearerParty,
+    payer_type: raw.payer_type === 'user' ? 'user' : 'shared_account',
+    paid_by: raw.paid_by ? String(raw.paid_by) : null,
+    split_ratio_me: Number(raw.split_ratio_me ?? 50),
+    is_settled: Boolean(raw.is_settled),
+    settled_at: raw.settled_at ? String(raw.settled_at) : null,
+    source: (raw.source as Transaction['source']) ?? 'manual',
+    status: raw.status === 'provisional' ? 'provisional' : 'confirmed',
+    import_hash: raw.import_hash ? String(raw.import_hash) : null,
+    created_at: String(raw.created_at ?? new Date().toISOString()),
+    updated_at: String(raw.updated_at ?? new Date().toISOString()),
+  };
+}
+
+export async function fetchRemoteSnapshot(householdId: string | null): Promise<RemoteSnapshot> {
+  if (!supabase || !householdId) {
+    return {
+      household: null,
+      users: [],
+      events: [],
+      dailyStatuses: [],
+      transactions: [],
+      settlements: [],
+      tasks: [],
+    };
+  }
+
+  const [hhRes, usersRes, eventsRes, statusRes, txRes, settleRes, tasksRes] = await Promise.all([
+    supabase.from('households').select('*').eq('id', householdId).maybeSingle(),
+    supabase.from('users').select('*').eq('household_id', householdId),
+    supabase.from('events').select('*').eq('household_id', householdId).order('start_at'),
+    supabase.from('daily_statuses').select('*').eq('household_id', householdId),
+    supabase
+      .from('transactions')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('date', { ascending: false }),
+    supabase
+      .from('settlements')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('settled_at', { ascending: false }),
+    supabase
+      .from('tasks')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('created_at', { ascending: false }),
+  ]);
+
+  return {
+    household: (hhRes.data as Household | null) ?? null,
+    users: (usersRes.data ?? []).map((u) => normalizeUser(u as Record<string, unknown>)),
+    events: (eventsRes.data ?? []) as CalendarEvent[],
+    dailyStatuses: (statusRes.data ?? []) as DailyStatus[],
+    transactions: (txRes.data ?? []).map((t) => normalizeTransaction(t as Record<string, unknown>)),
+    settlements: (settleRes.data ?? []).map((s) => ({
+      ...(s as SettlementRecord),
+      transfers: Array.isArray((s as SettlementRecord).transfers)
+        ? (s as SettlementRecord).transfers
+        : [],
+    })),
+    tasks: (tasksRes.data ?? []).map((t) => ({
+      ...(t as TaskItem),
+      subtasks: Array.isArray((t as TaskItem).subtasks) ? (t as TaskItem).subtasks : [],
+    })),
+  };
+}
+
+export async function remoteCreateHousehold(
+  name: string,
+  partyRole: 'husband' | 'wife',
+): Promise<Household> {
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.rpc('create_household_and_join', {
+    p_name: name,
+    p_party_role: partyRole,
+  });
+  if (error || !data) throw new Error(error?.message || 'グループ作成に失敗しました');
+  return data as Household;
+}
+
+export async function remoteJoinHousehold(
+  inviteCode: string,
+  partyRole: 'husband' | 'wife',
+): Promise<string> {
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.rpc('join_household_by_code', {
+    p_invite_code: inviteCode,
+    p_party_role: partyRole,
+  });
+  if (error || !data) throw new Error(error?.message || '招待コードが見つかりません');
+  return String(data);
+}
+
+export async function remoteSyncGoogleCalendar(icalUrl: string): Promise<number> {
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('sync-google-calendar', {
+    body: { icalUrl },
+  });
+  if (error || !data?.ok) {
+    throw new Error(error?.message || data?.error || 'Googleカレンダー同期に失敗しました');
+  }
+  return Number(data.importedCount ?? 0);
+}

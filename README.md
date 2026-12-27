@@ -1,28 +1,25 @@
-# Futari Hub（夫婦向け情報共有Webアプリ / LINE LIFF対応）
+# Futari Hub（夫婦向け情報共有 LINE ミニアプリ）
 
-夫婦2人専用のクローズドな情報共有Webアプリです。詳細仕様は [SPEC.md](./SPEC.md) を参照してください。
+夫婦2人専用のクローズドな情報共有 LINE ミニアプリです。
+詳細仕様は [SPEC.md](./SPEC.md)、本番 LINE ミニアプリ化の手順は [SETUP_LINE_MINIAPP.md](./SETUP_LINE_MINIAPP.md) を参照してください。
 
-## 含まれる構成
+## 主な機能
 
-- **フロントエンド (`src/`)**: Vite + React + TypeScript + Tailwind CSS（モバイルファースト 480px 基準、`100dvh`・セーフエリア対応、絵文字不使用）
-- **Supabase マイグレーション (`supabase/migrations/`)**: 全テーブル定義、夫婦2名上限トリガー、Row Level Security (RLS)、Realtime Publication
-- **Supabase Edge Functions (`supabase/functions/`)**:
-  - `ingest-email-transaction`: GASからの速報メールWebhookを受信し `provisional` 仮計上登録
-  - `line-notify`: 手動通知および毎朝8時の定時ダイジェスト通知（LINE Messaging API）
-- **Google Apps Script (`gas/mail-ingestor.gs`)**: Gmail特定ラベルの未読速報メールを解析し Edge Function へPOST
+- **今日（ホーム）**: 夕飯いる/不要・帰宅予定のワンタップ共有、今日の予定、買い物・期限間近、夫/妻/家の未精算サマリー
+- **カレンダー**: 週表示デフォルト（見出し直接表示）、月表示切替、繰り返し、期限タスクオーバーレイ、**Googleカレンダー連携（`.ics` / iCal URL 同期・反映ボタンを押すまで「Googleの予定」として詳細非表示）**
+- **家計**: テンキー入力＋**立替元/立替先（夫・妻・家）** 3択選択＆自動相殺精算、共通口座リンク＆残高メモ、GAS速報メール仮計上、**CSV突合（Shift-JIS/UTF-8自動判定・±3日一致更新・メモ/カテゴリ保持・重複スキップ）**
+- **タスク**: タブ切り替えなしの1画面統合リスト（買い物＋購入履歴復活、手続き＋サブタスク/URL、ルーティン家事）
+- **LINEミニアプリ完全対応**:
+  - `liff.getIDToken()` → `line-auth` Edge Function → Supabase Auth (RLS) 自動ログイン
+  - 外部リンクを `liff.openWindow({ external: true })` で安全に外部ブラウザ起動
+  - `liff.shareTargetPicker()` ＋ `?invite=CODE` ディープリンクでパートナーを1タップ招待
+  - 全テーブル Supabase Realtime リアルタイム同期
 
-## ローカル起動
+## 開発・プレビュー
 
 ```bash
 npm install
 npm run dev
 ```
 
-`.env` 未設定時は自動でローカルデモモード（`localStorage` 永続化）で起動し、全機能（クイックステータス、予定CRUD、買い物/家事/手続き、立替テンキー入力、自動精算、CSV突合プレビュー、ペアリング画面、パートナー視点切替）をそのまま体験できます。
-
-## 本番接続（Supabase + LINE LIFF）
-
-1. `.env.example` を `.env` にコピーし、`VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` / `VITE_LIFF_ID` を設定
-2. `supabase/migrations/20261225000001_initial_schema.sql` を Supabase に適用
-3. `supabase/functions/` の2つの Edge Functions をデプロイし Secrets（`GAS_WEBHOOK_SECRET`, `LINE_CHANNEL_ACCESS_TOKEN`, `CRON_SECRET`）を設定
-4. `gas/mail-ingestor.gs` を Google Apps Script に貼り付けてトリガー設定
+`.env`（または GitHub Secrets）未設定時はプレビューモードで動作し、設定すると自動的に LINE ミニアプリ＋Supabase 本番同期モードに切り替わります。
