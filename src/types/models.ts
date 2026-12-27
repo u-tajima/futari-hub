@@ -51,6 +51,8 @@ export interface AppUser {
   party_role: 'husband' | 'wife';
   avatar_url?: string | null;
   accent_color: string;
+  google_connected?: boolean;
+  google_email?: string | null;
 }
 
 export interface CalendarEvent {
@@ -65,6 +67,8 @@ export interface CalendarEvent {
   recurrence_rule: EventRecurrence;
   memo?: string | null;
   source?: EventSource;
+  google_event_id?: string | null;
+  google_calendar_id?: string | null;
   google_raw_title?: string | null;
   google_raw_memo?: string | null;
   is_details_revealed?: boolean;

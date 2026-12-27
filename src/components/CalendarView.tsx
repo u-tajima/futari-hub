@@ -6,7 +6,9 @@ import {
   Eye,
   EyeOff,
   Lock,
+  Pencil,
   Plus,
+  RefreshCw,
   Repeat,
   Trash2,
   Upload,
@@ -53,6 +55,9 @@ export function CalendarView() {
     addEvent,
     updateEvent,
     deleteEvent,
+    connectGoogleCalendar,
+    syncGoogleCalendarApi,
+    disconnectGoogleCalendar,
     importGoogleEvents,
     syncGoogleCalendarByUrl,
     revealGoogleEvent,
@@ -63,6 +68,9 @@ export function CalendarView() {
   const today = getTodayKey();
   const [icalUrlInput, setIcalUrlInput] = useState('');
   const [syncingUrl, setSyncingUrl] = useState(false);
+  const [syncingApi, setSyncingApi] = useState(false);
+  const [editingHiddenGoogle, setEditingHiddenGoogle] = useState(false);
+  const [syncNewToGoogle, setSyncNewToGoogle] = useState(false);
 
   // デフォルトは「週」表示
   const [viewMode, setViewMode] = useState<'week' | 'month'>('week');
@@ -158,6 +166,8 @@ export function CalendarView() {
 
   const openNewEvent = (targetDate = selectedDate) => {
     setEditingEvent(null);
+    setEditingHiddenGoogle(false);
+    setSyncNewToGoogle(Boolean(currentUser.google_connected));
     setTitle('');
     setOwnerType('both');
     setDateStr(targetDate);
@@ -172,8 +182,10 @@ export function CalendarView() {
   const openEditEvent = (ev: CalendarEvent) => {
     const start = new Date(ev.start_at);
     const end = ev.end_at ? new Date(ev.end_at) : null;
+    const isHidden = isHiddenGoogleEvent(ev);
     setEditingEvent(ev);
-    setTitle(isHiddenGoogleEvent(ev) ? 'Googleの予定' : ev.title);
+    setEditingHiddenGoogle(false);
+    setTitle(isHidden ? (ev.google_raw_title || ev.title) : ev.title);
     setOwnerType(ev.owner_type);
     setDateStr(toDateKey(start));
     setIsAllDay(ev.is_all_day);
@@ -186,7 +198,7 @@ export function CalendarView() {
         : '20:00',
     );
     setRecurrence(ev.recurrence_rule);
-    setMemo(ev.memo ?? '');
+    setMemo(isHidden ? (ev.google_raw_memo ?? '') : (ev.memo ?? ''));
     setEditorOpen(true);
   };
 
@@ -198,18 +210,43 @@ export function CalendarView() {
       : `${dateStr}T${startTime}:00+09:00`;
     const endIso = isAllDay ? null : `${dateStr}T${endTime}:00+09:00`;
 
-    const payload = {
-      title: title.trim(),
-      owner_type: ownerType,
-      start_at: startIso,
-      end_at: endIso,
-      is_all_day: isAllDay,
-      recurrence_rule: recurrence,
-      memo: memo.trim() || null,
-    };
-
-    if (editingEvent) updateEvent(editingEvent.id, payload);
-    else addEvent(payload);
+    if (editingEvent) {
+      if (isHiddenGoogleEvent(editingEvent)) {
+        // 未反映のまま本人が Google 予定本体を編集（共有表示は「Googleの予定」を維持）
+        updateEvent(editingEvent.id, {
+          google_raw_title: title.trim(),
+          google_raw_memo: memo.trim() || null,
+          start_at: startIso,
+          end_at: endIso,
+          is_all_day: isAllDay,
+        });
+      } else {
+        updateEvent(editingEvent.id, {
+          title: title.trim(),
+          google_raw_title: editingEvent.source === 'google' ? title.trim() : editingEvent.google_raw_title,
+          google_raw_memo: editingEvent.source === 'google' ? (memo.trim() || null) : editingEvent.google_raw_memo,
+          owner_type: ownerType,
+          start_at: startIso,
+          end_at: endIso,
+          is_all_day: isAllDay,
+          recurrence_rule: recurrence,
+          memo: memo.trim() || null,
+        });
+      }
+    } else {
+      addEvent(
+        {
+          title: title.trim(),
+          owner_type: ownerType,
+          start_at: startIso,
+          end_at: endIso,
+          is_all_day: isAllDay,
+          recurrence_rule: recurrence,
+          memo: memo.trim() || null,
+        },
+        { syncToGoogle: syncNewToGoogle },
+      );
+    }
     setEditorOpen(false);
   };
 
@@ -627,7 +664,7 @@ export function CalendarView() {
             : '新しい予定'
         }
         footer={
-          editingEvent && isHiddenGoogleEvent(editingEvent) ? (
+          editingEvent && isHiddenGoogleEvent(editingEvent) && !editingHiddenGoogle ? (
             editingEvent.created_by === currentUser.id ? (
               <div className="flex items-center gap-2">
                 <button
@@ -643,14 +680,22 @@ export function CalendarView() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setEditingHiddenGoogle(true)}
+                  className="flex h-11 items-center justify-center gap-1 rounded-xl bg-white px-3.5 text-[14px] font-semibold text-[#1C1C1E]"
+                >
+                  <Pencil className="h-4 w-4" />
+                  編集
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     revealGoogleEvent(editingEvent.id);
                     setEditorOpen(false);
                   }}
-                  className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
+                  className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] text-[14px] font-semibold text-white"
                 >
                   <Eye className="h-4 w-4" />
-                  詳細をカレンダーに反映する
+                  詳細を反映
                 </button>
               </div>
             ) : undefined
@@ -680,7 +725,7 @@ export function CalendarView() {
           )
         }
       >
-        {editingEvent && isHiddenGoogleEvent(editingEvent) ? (
+        {editingEvent && isHiddenGoogleEvent(editingEvent) && !editingHiddenGoogle ? (
           <div className="space-y-4">
             <div className="rounded-2xl bg-white p-4">
               <p className="text-[12px] text-[#8E8E93]">
@@ -713,6 +758,29 @@ export function CalendarView() {
           </div>
         ) : (
           <form id="event-editor-form" onSubmit={handleSave} className="space-y-4">
+            {editingEvent?.google_event_id && (
+              <p className="rounded-xl bg-white px-3.5 py-2 text-[12px] text-[#3B6EA5]">
+                Googleカレンダー連携済み（変更・削除はGoogle側にも自動反映されます）
+              </p>
+            )}
+
+            {!editingEvent && currentUser.google_connected && (
+              <label
+                htmlFor="ev-sync-google"
+                className="flex items-center justify-between rounded-2xl bg-white px-4 py-3 text-[14px]"
+              >
+                <span>Googleカレンダーにも登録</span>
+                <input
+                  id="ev-sync-google"
+                  name="syncNewToGoogle"
+                  type="checkbox"
+                  checked={syncNewToGoogle}
+                  onChange={(e) => setSyncNewToGoogle(e.target.checked)}
+                  className="h-4 w-4 accent-[#0F766E]"
+                />
+              </label>
+            )}
+
             {editingEvent?.source === 'google' && editingEvent.is_details_revealed && (
               <button
                 type="button"
@@ -856,14 +924,65 @@ export function CalendarView() {
         )}
       </BottomSheet>
 
-      {/* SHEET 2: Google Calendar Sync & Selective Reveal */}
+      {/* SHEET 2: Google Calendar OAuth Bidirectional Sync & Selective Reveal */}
       <BottomSheet
         open={googleSheetOpen}
         onClose={() => setGoogleSheetOpen(false)}
-        title="Googleカレンダー読み込み"
-        subtitle="反映するまでは「Googleの予定」として詳細非表示になります"
+        title="Googleカレンダー連携"
+        subtitle="表示・編集・削除を双方向同期（反映するまで詳細非表示）"
       >
         <div className="space-y-4">
+          {/* OAuth 2.0 Bidirectional Connection Card */}
+          <section className="rounded-2xl bg-white p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[12px] font-medium text-[#8E8E93]">Googleアカウント連携（表示・編集）</p>
+                <p className="mt-0.5 truncate text-[15px] font-semibold text-[#1C1C1E]">
+                  {currentUser.google_connected
+                    ? (currentUser.google_email || 'Googleカレンダー連携中')
+                    : '未連携'}
+                </p>
+              </div>
+              {currentUser.google_connected && (
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#0F766E]" />
+              )}
+            </div>
+
+            {currentUser.google_connected ? (
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  disabled={syncingApi}
+                  onClick={async () => {
+                    setSyncingApi(true);
+                    await syncGoogleCalendarApi();
+                    setSyncingApi(false);
+                  }}
+                  className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] text-[13px] font-semibold text-white disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-4 w-4 ${syncingApi ? 'animate-spin' : ''}`} />
+                  {syncingApi ? '同期中...' : '今すぐ同期'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void disconnectGoogleCalendar()}
+                  className="h-10 rounded-xl bg-[#F2F2F7] px-3.5 text-[13px] font-medium text-[#D9534F]"
+                >
+                  解除
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void connectGoogleCalendar()}
+                className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#3B6EA5] text-[14px] font-semibold text-white active:scale-[0.99]"
+              >
+                <CalendarSync className="h-4 w-4" />
+                Googleアカウントと連携する
+              </button>
+            )}
+          </section>
+
           <form
             onSubmit={async (e) => {
               e.preventDefault();

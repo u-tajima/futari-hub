@@ -51,6 +51,8 @@ function normalizeUser(raw: Record<string, unknown>): AppUser {
     party_role: raw.party_role === 'wife' ? 'wife' : 'husband',
     avatar_url: raw.avatar_url ? String(raw.avatar_url) : null,
     accent_color: String(raw.accent_color ?? (raw.party_role === 'wife' ? '#D97757' : '#0F766E')),
+    google_connected: Boolean(raw.google_connected),
+    google_email: raw.google_email ? String(raw.google_email) : null,
   };
 }
 
@@ -179,4 +181,85 @@ export async function remoteSyncGoogleCalendar(icalUrl: string): Promise<number>
     throw new Error(error?.message || data?.error || 'Googleカレンダー同期に失敗しました');
   }
   return Number(data.importedCount ?? 0);
+}
+
+export async function remoteStartGoogleOAuth(): Promise<string> {
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('google-calendar-oauth', {
+    body: {},
+  });
+  if (error || !data?.authUrl) {
+    throw new Error(data?.error || error?.message || 'Google連携URLの取得に失敗しました');
+  }
+  return String(data.authUrl);
+}
+
+export async function remoteGoogleCalendarSync(): Promise<{ added: number; updated: number }> {
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('google-calendar-api', {
+    body: { action: 'sync' },
+  });
+  if (error || !data?.ok) {
+    throw new Error(data?.error || error?.message || 'Googleカレンダー同期に失敗しました');
+  }
+  return { added: Number(data.added ?? 0), updated: Number(data.updated ?? 0) };
+}
+
+export async function remoteGoogleCalendarCreate(
+  eventId: string,
+  event: {
+    title: string;
+    start_at: string;
+    end_at?: string | null;
+    is_all_day: boolean;
+    memo?: string | null;
+  },
+): Promise<{ googleEventId: string; calendarId: string }> {
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('google-calendar-api', {
+    body: { action: 'create', eventId, event },
+  });
+  if (error || !data?.ok || !data?.googleEventId) {
+    throw new Error(data?.error || error?.message || 'Googleカレンダーへの追加に失敗しました');
+  }
+  return { googleEventId: String(data.googleEventId), calendarId: String(data.calendarId ?? 'primary') };
+}
+
+export async function remoteGoogleCalendarUpdate(
+  googleEventId: string,
+  event: {
+    title: string;
+    start_at: string;
+    end_at?: string | null;
+    is_all_day: boolean;
+    memo?: string | null;
+  },
+): Promise<void> {
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('google-calendar-api', {
+    body: { action: 'update', googleEventId, event },
+  });
+  if (error || !data?.ok) {
+    throw new Error(data?.error || error?.message || 'Googleカレンダーの更新に失敗しました');
+  }
+}
+
+export async function remoteGoogleCalendarDelete(googleEventId: string): Promise<void> {
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('google-calendar-api', {
+    body: { action: 'delete', googleEventId },
+  });
+  if (error || !data?.ok) {
+    throw new Error(data?.error || error?.message || 'Googleカレンダーからの削除に失敗しました');
+  }
+}
+
+export async function remoteGoogleCalendarDisconnect(): Promise<void> {
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('google-calendar-api', {
+    body: { action: 'disconnect' },
+  });
+  if (error || !data?.ok) {
+    throw new Error(data?.error || error?.message || 'Google連携解除に失敗しました');
+  }
 }

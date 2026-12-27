@@ -1,13 +1,6 @@
 // Supabase Edge Function: line-webhook
 // LINE公式アカウント（Messaging API）からのWebhookを受信し、
 // チャットメッセージからアプリを直接操作＋無料Reply APIで返信する。
-//
-// 必要な環境変数 (Supabase Secrets):
-// - SUPABASE_URL
-// - SUPABASE_SERVICE_ROLE_KEY
-// - LINE_CHANNEL_ACCESS_TOKEN
-// - LINE_MESSAGING_CHANNEL_SECRET (署名検証用)
-// - LINE_APP_URL (任意・既定 https://liff.line.me/2013448328-s2zSkKNM)
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 
@@ -42,7 +35,11 @@ async function verifySignature(body: string, signature: string | null, secret: s
 }
 
 async function replyLine(replyToken: string, text: string, accessToken: string) {
-  await fetch('https://api.line.me/v2/bot/message/reply', {
+  if (!accessToken) {
+    console.error('[line-webhook] LINE_CHANNEL_ACCESS_TOKEN is empty; cannot send LINE reply');
+    return;
+  }
+  const res = await fetch('https://api.line.me/v2/bot/message/reply', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -53,6 +50,12 @@ async function replyLine(replyToken: string, text: string, accessToken: string) 
       messages: [{ type: 'text', text }],
     }),
   });
+  if (!res.ok) {
+    const errText = await res.text();
+    console.error(`[line-webhook] Reply API failed (${res.status}): ${errText}`);
+  } else {
+    console.log('[line-webhook] Reply API succeeded (200)');
+  }
 }
 
 function formatSettlementLines(
@@ -91,20 +94,29 @@ function formatSettlementLines(
 }
 
 Deno.serve(async (req) => {
+  const accessToken = (Deno.env.get('LINE_CHANNEL_ACCESS_TOKEN') ?? '').trim();
+  const channelSecret = (Deno.env.get('LINE_MESSAGING_CHANNEL_SECRET') ?? '').trim();
+
   if (req.method !== 'POST') {
-    return new Response('OK', { status: 200 });
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        hasAccessToken: accessToken.length > 0,
+        hasChannelSecret: channelSecret.length > 0,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
   }
 
   const rawBody = await req.text();
-  const channelSecret = Deno.env.get('LINE_MESSAGING_CHANNEL_SECRET');
   if (channelSecret) {
     const valid = await verifySignature(rawBody, req.headers.get('x-line-signature'), channelSecret);
     if (!valid) {
+      console.error('[line-webhook] Invalid X-Line-Signature');
       return new Response('Invalid signature', { status: 401 });
     }
   }
 
-  const accessToken = Deno.env.get('LINE_CHANNEL_ACCESS_TOKEN') ?? '';
   const appUrl = Deno.env.get('LINE_APP_URL') || 'https://liff.line.me/2013448328-s2zSkKNM';
 
   const supabase = createClient(
@@ -129,11 +141,13 @@ Deno.serve(async (req) => {
     const lineUserId = ev.source?.userId ?? null;
     const isGroup = Boolean(groupId);
 
+    console.log(`[line-webhook] received text="${text}" isGroup=${isGroup} hasToken=${accessToken.length > 0}`);
+
     // 1. グループ連携コマンド: 連携 FTR-XXXX
-    const linkMatch = text.match(/^連携[\s　]+([A-Za-z0-9-]{4,20})$/);
+    const linkMatch = text.match(/^連携[\s　:：]*([A-Za-z0-9-]{4,20})$/);
     if (linkMatch) {
       if (!groupId) {
-        if (replyToken && accessToken) {
+        if (replyToken) {
           await replyLine(
             replyToken,
             '夫婦＋このボットのLINEグループに招待してから「連携 招待コード」と送ってください。',
@@ -150,7 +164,7 @@ Deno.serve(async (req) => {
         .select('id, name')
         .maybeSingle();
 
-      if (replyToken && accessToken) {
+      if (replyToken) {
         await replyLine(
           replyToken,
           hh
@@ -192,7 +206,7 @@ Deno.serve(async (req) => {
     }
 
     if (!householdId) {
-      if (!isGroup && replyToken && accessToken) {
+      if (!isGroup && replyToken) {
         await replyLine(
           replyToken,
           `まずはアプリを開いてグループを作成・参加してください。\n${appUrl}\n\nグループトークで使う場合は、グループに招待して「連携 招待コード」と送ってください。`,
@@ -207,9 +221,8 @@ Deno.serve(async (req) => {
     let replyText: string | null = null;
     let actionSummary: string | null = null;
 
-    // 3. コマンド解析 & 実行
-    // (A) ヘルプ
-    if (/^(ヘルプ|help|\?|使い方)$/i.test(text)) {
+    // 3. コマンド解析（自然な表記揺れも吸収）
+    if (/^(ヘルプ|help|\?|？|使い方|コマンド)$/i.test(text)) {
       replyText = [
         '【チャット操作コマンド】',
         '・買 牛乳、卵（買い物追加）',
@@ -225,10 +238,12 @@ Deno.serve(async (req) => {
       ].join('\n');
     }
 
-    // (B) 買い物追加
-    const buyMatch = text.match(/^(?:買|買う|買い物)[\s　:：]+(.+)$/s);
-    if (!replyText && buyMatch) {
-      const items = buyMatch[1]
+    // 買い物追加: 「買 牛乳」「買う 牛乳」「買い物 牛乳」「牛乳 買う」
+    const buyPrefixMatch = text.match(/^(?:買|買う|買い物)[\s　:：]+(.+)$/s);
+    const buySuffixMatch = !buyPrefixMatch ? text.match(/^(.+?)[\s　]*(?:を買う|買う|買って)$/) : null;
+    const buyRaw = buyPrefixMatch?.[1] ?? buySuffixMatch?.[1] ?? null;
+    if (!replyText && buyRaw) {
+      const items = buyRaw
         .split(/[、,\n]+/)
         .map((s) => s.trim())
         .filter(Boolean);
@@ -248,17 +263,18 @@ Deno.serve(async (req) => {
       }
     }
 
-    // (C) 買い物完了
-    const boughtMatch = text.match(/^買った[\s　:：]+(.+)$/);
-    if (!replyText && boughtMatch) {
-      const keyword = boughtMatch[1].trim();
+    // 買い物完了: 「買った 牛乳」「牛乳 買った」
+    const boughtPrefix = text.match(/^買った[\s　:：]+(.+)$/);
+    const boughtSuffix = !boughtPrefix ? text.match(/^(.+?)[\s　]*(?:を買った|買った)$/) : null;
+    const boughtKeyword = (boughtPrefix?.[1] ?? boughtSuffix?.[1] ?? '').trim();
+    if (!replyText && boughtKeyword) {
       const { data: found } = await supabase
         .from('tasks')
         .select('id, title')
         .eq('household_id', householdId)
         .eq('list_type', 'shopping')
         .eq('is_completed', false)
-        .ilike('title', `%${keyword}%`)
+        .ilike('title', `%${boughtKeyword}%`)
         .limit(1)
         .maybeSingle();
 
@@ -274,14 +290,14 @@ Deno.serve(async (req) => {
         actionSummary = `買い物完了: ${found.title}`;
         replyText = `「${found.title}」を購入済みにしました`;
       } else {
-        replyText = `「${keyword}」は未購入リストに見つかりませんでした`;
+        replyText = `「${boughtKeyword}」は未購入リストに見つかりませんでした`;
       }
     }
 
-    // (D) 夕飯ステータス
-    const dinnerMatch = text.match(/^夕飯[\s　]*(いる|要る|あり|いらない|不要|なし)$/);
+    // 夕飯ステータス
+    const dinnerMatch = text.match(/^(?:夕飯|夜ご飯|晩ご飯)[\s　]*(いる|要る|あり|必要|いらない|不要|なし)$/);
     if (!replyText && dinnerMatch && senderUser) {
-      const needed = ['いる', '要る', 'あり'].includes(dinnerMatch[1]);
+      const needed = ['いる', '要る', 'あり', '必要'].includes(dinnerMatch[1]);
       await supabase.from('daily_statuses').upsert(
         {
           household_id: householdId,
@@ -295,7 +311,7 @@ Deno.serve(async (req) => {
       replyText = `${senderName}さんの今日の夕飯を「${needed ? 'いる' : '不要'}」に更新しました`;
     }
 
-    // (E) 帰宅予定
+    // 帰宅予定
     const returnMatch = text.match(/^(?:帰宅|帰る)[\s　:：]+(.+)$/);
     if (!replyText && returnMatch && senderUser) {
       const timeVal = returnMatch[1].trim().slice(0, 24);
@@ -312,12 +328,14 @@ Deno.serve(async (req) => {
       replyText = `${senderName}さんの帰宅予定を「${timeVal}」に更新しました`;
     }
 
-    // (F) 立替記録: 立替 [夫→家] 3600 ドラッグストア
+    // 立替記録: 立替 [夫→家] 3600 ドラッグストア
     const advMatch = text.match(
-      /^(?:立替|たてかえ|支出)[\s　]+(?:([夫妻家])[→\->ー]([夫妻家])[\s　]+)?([0-9,]+)円?(?:[\s　]+(.+))?$/,
+      /^(?:立替|たてかえ|建て替え|支出)[\s　]+(?:([夫妻家])[→\->ー]([夫妻家])[\s　]+)?([0-9,]+)円?(?:[\s　]+(.+))?$/,
     );
     if (!replyText && advMatch) {
-      const payer: PartyId = advMatch[1] ? (toPartyId(advMatch[1]) ?? 'husband') : (senderUser?.party_role ?? 'husband');
+      const payer: PartyId = advMatch[1]
+        ? (toPartyId(advMatch[1]) ?? 'husband')
+        : (senderUser?.party_role ?? 'husband');
       const bearer: PartyId = advMatch[2] ? (toPartyId(advMatch[2]) ?? 'house') : 'house';
       const amount = Number(advMatch[3].replace(/,/g, ''));
       const merchant = advMatch[4]?.trim() || 'チャット記録';
@@ -343,7 +361,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    // (G) 予定追加: 予定 今日|明日|M/D [HH:MM] タイトル
+    // 予定追加
     const evMatch = text.match(
       /^予定[\s　]+(今日|明日|\d{1,2}\/\d{1,2})(?:[\s　]+(\d{1,2}:\d{2}))?[\s　]+(.+)$/,
     );
@@ -357,7 +375,9 @@ Deno.serve(async (req) => {
       }
       const timeStr = evMatch[2];
       const title = evMatch[3].trim();
-      const startAt = timeStr ? `${targetDate}T${timeStr.padStart(5, '0')}:00+09:00` : `${targetDate}T00:00:00+09:00`;
+      const startAt = timeStr
+        ? `${targetDate}T${timeStr.padStart(5, '0')}:00+09:00`
+        : `${targetDate}T00:00:00+09:00`;
 
       await supabase.from('events').insert({
         household_id: householdId,
@@ -376,7 +396,7 @@ Deno.serve(async (req) => {
       replyText = `予定を追加しました\n${targetDate} ${timeStr ?? '終日'} ${title}`;
     }
 
-    // (H) 照会: 今日 / 買い物 / 精算
+    // 照会: 今日 / 買い物 / 精算
     if (!replyText && text === '今日') {
       const [{ data: evs }, { data: shops }] = await Promise.all([
         supabase
@@ -463,7 +483,7 @@ Deno.serve(async (req) => {
         action_summary: actionSummary,
         source: 'line',
       });
-      if (replyToken && accessToken) {
+      if (replyToken) {
         await replyLine(replyToken, replyText, accessToken);
       }
     }

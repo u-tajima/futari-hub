@@ -10,7 +10,7 @@ import {
 import { createInitialSeed, type PersistedState } from '../data/seed';
 import { addDays, doesEventOccurOnDate, formatCurrency, formatTimeRange, getTodayKey } from '../lib/date';
 import type { ParsedGoogleEvent } from '../lib/icsParser';
-import { initLiffSession, isLiffConfigured, type LiffSession } from '../lib/liff';
+import { initLiffSession, isLiffConfigured, openExternalLink, type LiffSession } from '../lib/liff';
 import type { ReconcilePreviewItem } from '../lib/csvReconcile';
 import { calculateSettlement } from '../lib/settlement';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -18,7 +18,13 @@ import {
   authenticateWithLineIdToken,
   fetchRemoteSnapshot,
   remoteCreateHousehold,
+  remoteGoogleCalendarCreate,
+  remoteGoogleCalendarDelete,
+  remoteGoogleCalendarDisconnect,
+  remoteGoogleCalendarSync,
+  remoteGoogleCalendarUpdate,
   remoteJoinHousehold,
+  remoteStartGoogleOAuth,
   remoteSyncGoogleCalendar,
 } from '../lib/supabaseRepo';
 import {
@@ -73,10 +79,16 @@ interface AppContextValue {
   // Quick Status
   updateDailyStatus: (patch: { dinner_needed?: boolean | null; return_time?: string | null }) => void;
 
-  // Calendar Events & Google Calendar Import
-  addEvent: (event: Omit<CalendarEvent, 'id' | 'household_id' | 'created_by'>) => void;
+  // Calendar Events & Google Calendar Bidirectional Sync
+  addEvent: (
+    event: Omit<CalendarEvent, 'id' | 'household_id' | 'created_by'>,
+    options?: { syncToGoogle?: boolean },
+  ) => void;
   updateEvent: (id: string, patch: Partial<CalendarEvent>) => void;
   deleteEvent: (id: string) => void;
+  connectGoogleCalendar: () => Promise<void>;
+  syncGoogleCalendarApi: () => Promise<boolean>;
+  disconnectGoogleCalendar: () => Promise<void>;
   importGoogleEvents: (items: ParsedGoogleEvent[]) => number;
   syncGoogleCalendarByUrl: (icalUrl: string) => Promise<boolean>;
   revealGoogleEvent: (id: string) => void;
@@ -471,53 +483,199 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const addEvent = useCallback(
-    (event: Omit<CalendarEvent, 'id' | 'household_id' | 'created_by'>) => {
+    (
+      event: Omit<CalendarEvent, 'id' | 'household_id' | 'created_by'>,
+      options?: { syncToGoogle?: boolean },
+    ) => {
       const hhId = state.household?.id;
       if (!hhId) return;
+      const shouldPushGoogle = Boolean(options?.syncToGoogle && currentUser.google_connected);
       const created: CalendarEvent = {
         ...event,
         id: makeUuid(),
         household_id: hhId,
         created_by: currentUser.id,
-        source: event.source ?? 'app',
+        source: shouldPushGoogle ? 'google' : (event.source ?? 'app'),
+        google_raw_title: shouldPushGoogle ? event.title : (event.google_raw_title ?? null),
+        google_raw_memo: shouldPushGoogle ? (event.memo ?? null) : (event.google_raw_memo ?? null),
         is_details_revealed: event.is_details_revealed ?? true,
       };
       setState((prev) => ({ ...prev, events: [...prev.events, created] }));
+
       if (isRemoteActive && supabase) {
-        void supabase.from('events').insert(created);
+        void (async () => {
+          await supabase.from('events').insert(created);
+          if (shouldPushGoogle) {
+            try {
+              const res = await remoteGoogleCalendarCreate(created.id, {
+                title: created.title,
+                start_at: created.start_at,
+                end_at: created.end_at,
+                is_all_day: created.is_all_day,
+                memo: created.memo,
+              });
+              setState((prev) => ({
+                ...prev,
+                events: prev.events.map((e) =>
+                  e.id === created.id
+                    ? { ...e, google_event_id: res.googleEventId, google_calendar_id: res.calendarId }
+                    : e,
+                ),
+              }));
+              showToast('予定を追加し、Googleカレンダーにも登録しました');
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Googleカレンダー追加に失敗しました');
+            }
+          }
+        })();
       }
-      showToast('予定を追加しました');
+      if (!shouldPushGoogle || !isRemoteActive) {
+        showToast(shouldPushGoogle ? '予定を追加しました（Google連携対象）' : '予定を追加しました');
+      }
     },
-    [currentUser.id, isRemoteActive, showToast, state.household?.id],
+    [currentUser.google_connected, currentUser.id, isRemoteActive, showToast, state.household?.id],
   );
 
   const updateEvent = useCallback(
     (id: string, patch: Partial<CalendarEvent>) => {
+      const existing = state.events.find((e) => e.id === id);
+      const merged = existing ? { ...existing, ...patch } : null;
+
       setState((prev) => ({
         ...prev,
         events: prev.events.map((e) => (e.id === id ? { ...e, ...patch } : e)),
       }));
+
       if (isRemoteActive && supabase) {
-        void supabase.from('events').update(patch).eq('id', id);
+        void (async () => {
+          await supabase.from('events').update(patch).eq('id', id);
+          if (
+            merged?.google_event_id &&
+            merged.created_by === currentUser.id &&
+            currentUser.google_connected
+          ) {
+            try {
+              const googleTitle =
+                merged.source === 'google' && !merged.is_details_revealed
+                  ? (merged.google_raw_title || merged.title)
+                  : merged.title;
+              const googleMemo =
+                merged.source === 'google' && !merged.is_details_revealed
+                  ? (merged.google_raw_memo ?? null)
+                  : (merged.memo ?? null);
+
+              await remoteGoogleCalendarUpdate(merged.google_event_id, {
+                title: googleTitle,
+                start_at: merged.start_at,
+                end_at: merged.end_at,
+                is_all_day: merged.is_all_day,
+                memo: googleMemo,
+              });
+              showToast('予定を更新し、Googleカレンダーにも反映しました');
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Googleカレンダー更新に失敗しました');
+            }
+            return;
+          }
+          showToast('予定を更新しました');
+        })();
+        return;
       }
+
       showToast('予定を更新しました');
     },
-    [isRemoteActive, showToast],
+    [currentUser.google_connected, currentUser.id, isRemoteActive, showToast, state.events],
   );
 
   const deleteEvent = useCallback(
     (id: string) => {
+      const target = state.events.find((e) => e.id === id);
       setState((prev) => ({
         ...prev,
         events: prev.events.filter((e) => e.id !== id),
       }));
       if (isRemoteActive && supabase) {
-        void supabase.from('events').delete().eq('id', id);
+        void (async () => {
+          await supabase.from('events').delete().eq('id', id);
+          if (
+            target?.google_event_id &&
+            target.created_by === currentUser.id &&
+            currentUser.google_connected
+          ) {
+            try {
+              await remoteGoogleCalendarDelete(target.google_event_id);
+              showToast('予定を削除し、Googleカレンダーからも削除しました');
+              return;
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Googleカレンダー削除に失敗しました');
+              return;
+            }
+          }
+          showToast('予定を削除しました');
+        })();
+        return;
       }
       showToast('予定を削除しました');
     },
-    [isRemoteActive, showToast],
+    [currentUser.google_connected, currentUser.id, isRemoteActive, showToast, state.events],
   );
+
+  const connectGoogleCalendar = useCallback(async () => {
+    if (!isRemoteActive) {
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === prev.currentUserId
+            ? { ...u, google_connected: true, google_email: 'demo@gmail.com' }
+            : u,
+        ),
+      }));
+      showToast('プレビューモードでGoogleカレンダーを連携しました');
+      return;
+    }
+    try {
+      const authUrl = await remoteStartGoogleOAuth();
+      openExternalLink(authUrl);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Google連携を開始できませんでした');
+    }
+  }, [isRemoteActive, showToast]);
+
+  const syncGoogleCalendarApi = useCallback(async () => {
+    if (!isRemoteActive) {
+      showToast('プレビューモードでは下のサンプル読込で試せます');
+      return false;
+    }
+    try {
+      const res = await remoteGoogleCalendarSync();
+      if (state.household?.id) await reloadRemoteHousehold(state.household.id);
+      showToast(`Google同期完了: 新規${res.added}件 / 更新${res.updated}件`);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Googleカレンダー同期に失敗しました');
+      return false;
+    }
+  }, [isRemoteActive, reloadRemoteHousehold, showToast, state.household?.id]);
+
+  const disconnectGoogleCalendar = useCallback(async () => {
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === prev.currentUserId
+          ? { ...u, google_connected: false, google_email: null }
+          : u,
+      ),
+    }));
+    if (isRemoteActive) {
+      try {
+        await remoteGoogleCalendarDisconnect();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '連携解除に失敗しました');
+        return;
+      }
+    }
+    showToast('Googleカレンダー連携を解除しました');
+  }, [isRemoteActive, showToast]);
 
   const importGoogleEvents = useCallback(
     (items: ParsedGoogleEvent[]) => {
@@ -1404,6 +1562,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     addEvent,
     updateEvent,
     deleteEvent,
+    connectGoogleCalendar,
+    syncGoogleCalendarApi,
+    disconnectGoogleCalendar,
     importGoogleEvents,
     syncGoogleCalendarByUrl,
     revealGoogleEvent,
