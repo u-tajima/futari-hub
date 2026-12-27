@@ -2,6 +2,7 @@ import { addDays, getTodayKey } from '../lib/date';
 import type {
   AppUser,
   CalendarEvent,
+  ChatMessage,
   DailyStatus,
   Household,
   NotificationLog,
@@ -20,6 +21,7 @@ export interface PersistedState {
   settlements: SettlementRecord[];
   tasks: TaskItem[];
   notificationLogs: NotificationLog[];
+  chatMessages: ChatMessage[];
 }
 
 export const DEMO_HOUSEHOLD_ID = 'hh-futari-001';
@@ -414,6 +416,20 @@ export function createInitialSeed(): PersistedState {
     },
   ];
 
+  const chatMessages: ChatMessage[] = [
+    {
+      id: 'msg-welcome',
+      household_id: DEMO_HOUSEHOLD_ID,
+      sender_user_id: null,
+      sender_name: 'Futari Bot',
+      sender_type: 'bot',
+      body: '通知はこのチャットに届きます。\n「買 牛乳」「夕飯 いらない」「帰宅 19:30」「立替 1500 コンビニ」「予定 明日 19:00 ご飯」のように送るとアプリを操作できます。',
+      action_summary: null,
+      source: 'app',
+      created_at: nowIso,
+    },
+  ];
+
   return {
     household,
     users,
@@ -424,5 +440,6 @@ export function createInitialSeed(): PersistedState {
     settlements,
     tasks,
     notificationLogs: [],
+    chatMessages,
   };
 }

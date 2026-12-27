@@ -1,6 +1,14 @@
 import { useState } from 'react';
-import { Calendar, CheckCircle2, Home, SlidersHorizontal, Wallet } from 'lucide-react';
+import {
+  Calendar,
+  CheckCircle2,
+  Home,
+  MessageCircle,
+  SlidersHorizontal,
+  Wallet,
+} from 'lucide-react';
 import { CalendarView } from './components/CalendarView';
+import { ChatView } from './components/ChatView';
 import { FinanceView } from './components/FinanceView';
 import { HomeView } from './components/HomeView';
 import { PairingView } from './components/PairingView';
@@ -11,9 +19,10 @@ import type { TabId } from './types/models';
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof Home }[] = [
   { id: 'home', label: '今日', icon: Home },
-  { id: 'calendar', label: 'カレンダー', icon: Calendar },
+  { id: 'calendar', label: '予定', icon: Calendar },
   { id: 'finance', label: '家計', icon: Wallet },
   { id: 'tasks', label: 'タスク', icon: CheckCircle2 },
+  { id: 'chat', label: 'チャット', icon: MessageCircle },
 ];
 
 const TAB_TITLE: Record<TabId, string> = {
@@ -21,6 +30,7 @@ const TAB_TITLE: Record<TabId, string> = {
   calendar: 'カレンダー',
   finance: '家計',
   tasks: 'タスク',
+  chat: 'チャット',
 };
 
 function AppShell() {
@@ -42,7 +52,7 @@ function AppShell() {
 
   return (
     <div className="relative mx-auto flex h-dvh w-full max-w-[480px] flex-col overflow-hidden bg-[#F2F2F7] sm:shadow-2xl">
-      {/* Minimal iOS-style Navigation Bar (compact inside LINE Mini App header) */}
+      {/* Minimal iOS-style Navigation Bar */}
       <header
         className="flex shrink-0 items-center justify-between bg-[#F2F2F7]/92 px-4 pb-2 backdrop-blur-xl"
         style={{
@@ -68,12 +78,19 @@ function AppShell() {
         </button>
       </header>
 
-      {/* Main Scrollable Content */}
-      <main className="no-scrollbar min-h-0 flex-1 overflow-y-auto">
+      {/* Main Content (Chat owns its own scroll area) */}
+      <main
+        className={
+          activeTab === 'chat'
+            ? 'min-h-0 flex-1 overflow-hidden'
+            : 'no-scrollbar min-h-0 flex-1 overflow-y-auto'
+        }
+      >
         {activeTab === 'home' && <HomeView onNavigate={setActiveTab} />}
         {activeTab === 'calendar' && <CalendarView />}
         {activeTab === 'finance' && <FinanceView />}
         {activeTab === 'tasks' && <TasksView />}
+        {activeTab === 'chat' && <ChatView />}
       </main>
 
       {/* Subtle Floating Toast */}
@@ -90,10 +107,10 @@ function AppShell() {
         </div>
       )}
 
-      {/* Standard iOS Tab Bar */}
+      {/* Standard iOS 5-Tab Bar */}
       <nav
         aria-label="メインナビゲーション"
-        className="grid shrink-0 grid-cols-4 border-t border-[#E5E5EA] bg-white/92 pt-1.5 backdrop-blur-xl"
+        className="grid shrink-0 grid-cols-5 border-t border-[#E5E5EA] bg-white/92 pt-1.5 backdrop-blur-xl"
         style={{ paddingBottom: 'calc(6px + env(safe-area-inset-bottom, 0px))' }}
       >
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
@@ -108,7 +125,7 @@ function AppShell() {
                 active ? 'text-[#0F766E]' : 'text-[#8E8E93]'
               }`}
             >
-              <Icon className="h-[21px] w-[21px]" strokeWidth={active ? 2.2 : 1.75} />
+              <Icon className="h-[20px] w-[20px]" strokeWidth={active ? 2.2 : 1.75} />
               <span className="text-[10px] font-medium">{label}</span>
             </button>
           );

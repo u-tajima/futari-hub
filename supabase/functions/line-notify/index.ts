@@ -1,12 +1,6 @@
 // Supabase Edge Function: line-notify
-// 1. 手動通知: mode = 'manual'（買い物リスト更新・精算完了など、必要な時だけパートナーへ送信）
+// 1. 手動通知: mode = 'manual'（専用LINEグループ優先、未連携時はパートナー個人へPush）
 // 2. 定時通知: mode = 'daily_digest'（毎朝8時のCronで「今日の予定＋期限間近タスク」を配信）
-//
-// 必要な環境変数 (Supabase Secrets):
-// - SUPABASE_URL
-// - SUPABASE_SERVICE_ROLE_KEY
-// - LINE_CHANNEL_ACCESS_TOKEN
-// - CRON_SECRET (定時通知の認証用)
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 
@@ -70,7 +64,9 @@ Deno.serve(async (req) => {
         timeZone: 'Asia/Tokyo',
       });
 
-      const { data: households } = await supabase.from('households').select('id');
+      const { data: households } = await supabase
+        .from('households')
+        .select('id, line_group_id');
       let sentCount = 0;
 
       for (const h of households ?? []) {
@@ -78,7 +74,7 @@ Deno.serve(async (req) => {
           supabase.from('users').select('line_user_id, display_name').eq('household_id', h.id),
           supabase
             .from('events')
-            .select('title, start_at, is_all_day')
+            .select('title, start_at, is_all_day, source, is_details_revealed')
             .eq('household_id', h.id)
             .gte('start_at', `${today}T00:00:00+09:00`)
             .lte('start_at', `${today}T23:59:59+09:00`)
@@ -106,7 +102,8 @@ Deno.serve(async (req) => {
                   minute: '2-digit',
                   timeZone: 'Asia/Tokyo',
                 });
-            lines.push(`・${time} ${e.title}`);
+            const label = e.source === 'google' && !e.is_details_revealed ? 'Googleの予定' : e.title;
+            lines.push(`・${time} ${label}`);
           }
         }
         if (tasks?.length) {
@@ -117,12 +114,28 @@ Deno.serve(async (req) => {
         }
 
         const text = lines.join('\n');
-        for (const m of members ?? []) {
-          if (m.line_user_id) {
-            await pushLineMessage(m.line_user_id, text, accessToken);
-            sentCount += 1;
+
+        // 専用LINEグループがあれば1通だけ送信、なければ各メンバーへ送信
+        if (h.line_group_id) {
+          await pushLineMessage(h.line_group_id, text, accessToken);
+          sentCount += 1;
+        } else {
+          for (const m of members ?? []) {
+            if (m.line_user_id) {
+              await pushLineMessage(m.line_user_id, text, accessToken);
+              sentCount += 1;
+            }
           }
         }
+
+        await supabase.from('chat_messages').insert({
+          household_id: h.id,
+          sender_user_id: null,
+          sender_name: '朝のまとめ',
+          sender_type: 'notification',
+          body: text,
+          source: 'line',
+        });
       }
 
       return new Response(JSON.stringify({ ok: true, sentCount }), {
@@ -131,21 +144,41 @@ Deno.serve(async (req) => {
       });
     }
 
-    // 手動通知
-    const { targetLineUserId, message } = payload as {
+    // 手動通知（専用LINEグループ優先）
+    const { householdId, targetLineUserId, message } = payload as {
+      householdId?: string;
       targetLineUserId?: string;
       message?: string;
     };
 
-    if (!targetLineUserId || !message?.trim()) {
-      return new Response(JSON.stringify({ error: 'targetLineUserId and message are required' }), {
+    if (!message?.trim()) {
+      return new Response(JSON.stringify({ error: 'message is required' }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
 
-    await pushLineMessage(targetLineUserId, message.trim(), accessToken);
-    return new Response(JSON.stringify({ ok: true }), {
+    let destination = targetLineUserId ?? null;
+    if (householdId) {
+      const { data: hh } = await supabase
+        .from('households')
+        .select('line_group_id')
+        .eq('id', householdId)
+        .maybeSingle();
+      if (hh?.line_group_id) {
+        destination = hh.line_group_id;
+      }
+    }
+
+    if (!destination) {
+      return new Response(JSON.stringify({ error: 'No LINE destination (group or user) configured' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    await pushLineMessage(destination, message.trim(), accessToken);
+    return new Response(JSON.stringify({ ok: true, destinationType: destination.startsWith('C') || destination.startsWith('R') ? 'group' : 'user' }), {
       status: 200,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });

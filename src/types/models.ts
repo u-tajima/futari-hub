@@ -1,4 +1,4 @@
-export type TabId = 'home' | 'calendar' | 'finance' | 'tasks';
+export type TabId = 'home' | 'calendar' | 'finance' | 'tasks' | 'chat';
 
 export type OwnerType = 'me' | 'partner' | 'both';
 export type EventRecurrence = 'none' | 'weekly' | 'monthly' | 'yearly';
@@ -36,6 +36,8 @@ export interface Household {
   id: string;
   name: string;
   invite_code: string;
+  line_group_id?: string | null;
+  line_bot_url?: string | null;
   shared_account_links: SharedAccountLink[];
   shared_balance_snapshots: SharedBalanceSnapshot[];
   created_at: string;
@@ -146,4 +148,16 @@ export interface NotificationLog {
   recipientName: string;
   message: string;
   mode: 'manual' | 'daily_digest';
+}
+
+export interface ChatMessage {
+  id: string;
+  household_id: string;
+  sender_user_id: string | null;
+  sender_name: string;
+  sender_type: 'user' | 'bot' | 'notification';
+  body: string;
+  action_summary?: string | null;
+  source: 'app' | 'line';
+  created_at: string;
 }

@@ -1,6 +1,7 @@
 import type {
   AppUser,
   CalendarEvent,
+  ChatMessage,
   DailyStatus,
   Household,
   PartyId,
@@ -18,6 +19,7 @@ export interface RemoteSnapshot {
   transactions: Transaction[];
   settlements: SettlementRecord[];
   tasks: TaskItem[];
+  chatMessages: ChatMessage[];
 }
 
 export async function authenticateWithLineIdToken(idToken: string): Promise<AppUser> {
@@ -89,30 +91,38 @@ export async function fetchRemoteSnapshot(householdId: string | null): Promise<R
       transactions: [],
       settlements: [],
       tasks: [],
+      chatMessages: [],
     };
   }
 
-  const [hhRes, usersRes, eventsRes, statusRes, txRes, settleRes, tasksRes] = await Promise.all([
-    supabase.from('households').select('*').eq('id', householdId).maybeSingle(),
-    supabase.from('users').select('*').eq('household_id', householdId),
-    supabase.from('events').select('*').eq('household_id', householdId).order('start_at'),
-    supabase.from('daily_statuses').select('*').eq('household_id', householdId),
-    supabase
-      .from('transactions')
-      .select('*')
-      .eq('household_id', householdId)
-      .order('date', { ascending: false }),
-    supabase
-      .from('settlements')
-      .select('*')
-      .eq('household_id', householdId)
-      .order('settled_at', { ascending: false }),
-    supabase
-      .from('tasks')
-      .select('*')
-      .eq('household_id', householdId)
-      .order('created_at', { ascending: false }),
-  ]);
+  const [hhRes, usersRes, eventsRes, statusRes, txRes, settleRes, tasksRes, chatRes] =
+    await Promise.all([
+      supabase.from('households').select('*').eq('id', householdId).maybeSingle(),
+      supabase.from('users').select('*').eq('household_id', householdId),
+      supabase.from('events').select('*').eq('household_id', householdId).order('start_at'),
+      supabase.from('daily_statuses').select('*').eq('household_id', householdId),
+      supabase
+        .from('transactions')
+        .select('*')
+        .eq('household_id', householdId)
+        .order('date', { ascending: false }),
+      supabase
+        .from('settlements')
+        .select('*')
+        .eq('household_id', householdId)
+        .order('settled_at', { ascending: false }),
+      supabase
+        .from('tasks')
+        .select('*')
+        .eq('household_id', householdId)
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('chat_messages')
+        .select('*')
+        .eq('household_id', householdId)
+        .order('created_at', { ascending: true })
+        .limit(80),
+    ]);
 
   return {
     household: (hhRes.data as Household | null) ?? null,
@@ -130,6 +140,7 @@ export async function fetchRemoteSnapshot(householdId: string | null): Promise<R
       ...(t as TaskItem),
       subtasks: Array.isArray((t as TaskItem).subtasks) ? (t as TaskItem).subtasks : [],
     })),
+    chatMessages: (chatRes.data ?? []) as ChatMessage[],
   };
 }
 

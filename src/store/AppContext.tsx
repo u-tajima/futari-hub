@@ -8,10 +8,11 @@ import {
   type ReactNode,
 } from 'react';
 import { createInitialSeed, type PersistedState } from '../data/seed';
-import { addDays, getTodayKey } from '../lib/date';
+import { addDays, doesEventOccurOnDate, formatCurrency, formatTimeRange, getTodayKey } from '../lib/date';
 import type { ParsedGoogleEvent } from '../lib/icsParser';
 import { initLiffSession, isLiffConfigured, type LiffSession } from '../lib/liff';
 import type { ReconcilePreviewItem } from '../lib/csvReconcile';
+import { calculateSettlement } from '../lib/settlement';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   authenticateWithLineIdToken,
@@ -20,20 +21,23 @@ import {
   remoteJoinHousehold,
   remoteSyncGoogleCalendar,
 } from '../lib/supabaseRepo';
-import type {
-  AppUser,
-  CalendarEvent,
-  DailyStatus,
-  Household,
-  NotificationLog,
-  SettlementRecord,
-  SettlementTransfer,
-  SharedAccountLink,
-  SubTask,
-  TaskItem,
-  TaskListType,
-  TaskRecurrence,
-  Transaction,
+import {
+  PARTY_LABELS,
+  type AppUser,
+  type CalendarEvent,
+  type ChatMessage,
+  type DailyStatus,
+  type Household,
+  type NotificationLog,
+  type PartyId,
+  type SettlementRecord,
+  type SettlementTransfer,
+  type SharedAccountLink,
+  type SubTask,
+  type TaskItem,
+  type TaskListType,
+  type TaskRecurrence,
+  type Transaction,
 } from '../types/models';
 
 const STORAGE_KEY = 'futari_hub_state_v2';
@@ -54,6 +58,7 @@ interface AppContextValue {
   settlements: SettlementRecord[];
   tasks: TaskItem[];
   notificationLogs: NotificationLog[];
+  chatMessages: ChatMessage[];
   toastMessage: string | null;
   showToast: (msg: string) => void;
 
@@ -114,8 +119,9 @@ interface AppContextValue {
   updateTask: (id: string, patch: Partial<TaskItem>) => void;
   deleteTask: (id: string) => void;
 
-  // LINE Notify
+  // LINE Notify & Chat
   sendPartnerNotification: (message: string) => Promise<void>;
+  sendChatMessage: (text: string, alsoNotifyLine?: boolean) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -126,7 +132,13 @@ function loadState(): PersistedState {
     if (raw) {
       const parsed = JSON.parse(raw) as PersistedState;
       if (parsed && Array.isArray(parsed.users) && parsed.users.length > 0) {
-        return parsed;
+        return {
+          ...createInitialSeed(),
+          ...parsed,
+          chatMessages: Array.isArray(parsed.chatMessages)
+            ? parsed.chatMessages
+            : createInitialSeed().chatMessages,
+        };
       }
     }
   } catch {
@@ -199,6 +211,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         transactions: snap.transactions,
         settlements: snap.settlements,
         tasks: snap.tasks,
+        chatMessages: snap.chatMessages,
       };
     });
   }, []);
@@ -231,6 +244,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               transactions: [],
               settlements: [],
               tasks: [],
+              chatMessages: [],
             }));
           }
         } catch (err) {
@@ -260,6 +274,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       'transactions',
       'settlements',
       'tasks',
+      'chat_messages',
     ];
 
     const channel = supabase.channel(`futari-household:${hhId}`);
@@ -1043,20 +1058,53 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [isRemoteActive, showToast],
   );
 
+  const appendChatMessage = useCallback(
+    (msg: Omit<ChatMessage, 'id' | 'household_id' | 'created_at'>) => {
+      const hhId = state.household?.id;
+      if (!hhId) return;
+      const created: ChatMessage = {
+        ...msg,
+        id: makeUuid(),
+        household_id: hhId,
+        created_at: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        chatMessages: [...prev.chatMessages, created].slice(-120),
+      }));
+      if (isRemoteActive && supabase) {
+        void supabase.from('chat_messages').insert(created);
+      }
+    },
+    [isRemoteActive, state.household?.id],
+  );
+
   const sendPartnerNotification = useCallback(
     async (message: string) => {
-      const targetName = partner?.display_name ?? 'パートナー';
+      const targetName = state.household?.line_group_id
+        ? 'LINEグループ'
+        : (partner?.display_name ?? 'パートナー');
       const trimmed = message.trim();
       if (!trimmed) return;
 
-      if (isRemoteActive && supabase && partner?.line_user_id) {
+      appendChatMessage({
+        sender_user_id: currentUser.id,
+        sender_name: `${currentUser.display_name}（通知）`,
+        sender_type: 'notification',
+        body: trimmed,
+        action_summary: null,
+        source: 'app',
+      });
+
+      if (isRemoteActive && supabase) {
         try {
           const fnName =
             (import.meta.env.VITE_LINE_NOTIFY_FUNCTION as string | undefined) || 'line-notify';
           await supabase.functions.invoke(fnName, {
             body: {
               mode: 'manual',
-              targetLineUserId: partner.line_user_id,
+              householdId: state.household?.id,
+              targetLineUserId: partner?.line_user_id,
               message: `[Futari Hub] ${currentUser.display_name}: ${trimmed}`,
             },
           });
@@ -1076,9 +1124,255 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...prev,
         notificationLogs: [log, ...prev.notificationLogs].slice(0, 20),
       }));
-      showToast(`${targetName}へLINE通知を送信しました`);
+      showToast(`${targetName}へ通知しました`);
     },
-    [currentUser.display_name, isRemoteActive, partner?.display_name, partner?.line_user_id, showToast],
+    [
+      appendChatMessage,
+      currentUser.display_name,
+      currentUser.id,
+      isRemoteActive,
+      partner?.display_name,
+      partner?.line_user_id,
+      showToast,
+      state.household?.id,
+      state.household?.line_group_id,
+    ],
+  );
+
+  const sendChatMessage = useCallback(
+    async (rawText: string, alsoNotifyLine = false) => {
+      const text = rawText.trim();
+      if (!text || !state.household) return;
+
+      const today = getTodayKey();
+      const toParty = (ch: string): PartyId | null =>
+        ch === '夫' ? 'husband' : ch === '妻' ? 'wife' : ch === '家' ? 'house' : null;
+
+      let replyText: string | null = null;
+      let actionSummary: string | null = null;
+
+      // 1. ヘルプ
+      if (/^(ヘルプ|help|\?|使い方)$/i.test(text)) {
+        replyText = [
+          'チャット操作コマンド:',
+          '・買 牛乳、卵（買い物追加）',
+          '・買った 牛乳（買い物完了）',
+          '・夕飯 いる / 不要',
+          '・帰宅 19:30',
+          '・立替 1500 コンビニ',
+          '・立替 夫→妻 1200 ランチ',
+          '・予定 明日 19:00 ディナー',
+          '・今日 / 買い物 / 精算',
+        ].join('\n');
+      }
+
+      // 2. 買い物追加
+      const buyMatch = text.match(/^(?:買|買う|買い物)[\s　:：]+(.+)$/s);
+      if (!replyText && buyMatch) {
+        const items = buyMatch[1]
+          .split(/[、,\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (items.length > 0) {
+          for (const item of items) {
+            addTask({ list_type: 'shopping', title: item });
+          }
+          actionSummary = `買い物追加: ${items.join('、')}`;
+          replyText = `買い物リストに追加しました\n・${items.join('\n・')}`;
+        }
+      }
+
+      // 3. 買い物完了
+      const boughtMatch = text.match(/^買った[\s　:：]+(.+)$/);
+      if (!replyText && boughtMatch) {
+        const kw = boughtMatch[1].trim().toLowerCase();
+        const found = state.tasks.find(
+          (t) =>
+            t.list_type === 'shopping' && !t.is_completed && t.title.toLowerCase().includes(kw),
+        );
+        if (found) {
+          toggleTaskComplete(found.id);
+          actionSummary = `買い物完了: ${found.title}`;
+          replyText = `「${found.title}」を購入済みにしました`;
+        } else {
+          replyText = `「${boughtMatch[1].trim()}」は未購入リストに見つかりませんでした`;
+        }
+      }
+
+      // 4. 夕飯ステータス
+      const dinnerMatch = text.match(/^夕飯[\s　]*(いる|要る|あり|いらない|不要|なし)$/);
+      if (!replyText && dinnerMatch) {
+        const needed = ['いる', '要る', 'あり'].includes(dinnerMatch[1]);
+        updateDailyStatus({ dinner_needed: needed });
+        actionSummary = `${currentUser.display_name}: 夕飯${needed ? 'いる' : '不要'}`;
+        replyText = `${currentUser.display_name}の今日の夕飯を「${needed ? 'いる' : '不要'}」に更新しました`;
+      }
+
+      // 5. 帰宅予定
+      const returnMatch = text.match(/^(?:帰宅|帰る)[\s　:：]+(.+)$/);
+      if (!replyText && returnMatch) {
+        const timeVal = returnMatch[1].trim().slice(0, 24);
+        updateDailyStatus({ return_time: timeVal });
+        actionSummary = `${currentUser.display_name}: 帰宅 ${timeVal}`;
+        replyText = `${currentUser.display_name}の帰宅予定を「${timeVal}」に更新しました`;
+      }
+
+      // 6. 立替記録
+      const advMatch = text.match(
+        /^(?:立替|たてかえ|支出)[\s　]+(?:([夫妻家])[→\->ー]([夫妻家])[\s　]+)?([0-9,]+)円?(?:[\s　]+(.+))?$/,
+      );
+      if (!replyText && advMatch) {
+        const payer: PartyId = advMatch[1]
+          ? (toParty(advMatch[1]) ?? currentUser.party_role)
+          : currentUser.party_role;
+        const bearer: PartyId = advMatch[2] ? (toParty(advMatch[2]) ?? 'house') : 'house';
+        const amount = Number(advMatch[3].replace(/,/g, ''));
+        const merchant = advMatch[4]?.trim() || 'チャット記録';
+        if (Number.isFinite(amount) && amount > 0) {
+          addTransaction({
+            date: today,
+            amount: Math.round(amount),
+            merchant_name: merchant,
+            category: '未分類',
+            memo: 'チャットより登録',
+            payer_party: payer,
+            bearer_party: bearer,
+            payer_type: payer === 'house' ? 'shared_account' : 'user',
+            paid_by: payer === 'house' ? null : currentUser.id,
+            split_ratio_me: 50,
+            is_settled: payer === bearer,
+            source: 'manual',
+            status: 'confirmed',
+            import_hash: null,
+          });
+          actionSummary = `立替 ${PARTY_LABELS[payer]}→${PARTY_LABELS[bearer]} ${formatCurrency(amount)}`;
+          replyText = `記録しました\n${PARTY_LABELS[payer]} → ${PARTY_LABELS[bearer]} / ${formatCurrency(amount)}（${merchant}）`;
+        }
+      }
+
+      // 7. 予定追加
+      const evMatch = text.match(
+        /^予定[\s　]+(今日|明日|\d{1,2}\/\d{1,2})(?:[\s　]+(\d{1,2}:\d{2}))?[\s　]+(.+)$/,
+      );
+      if (!replyText && evMatch) {
+        let targetDate = today;
+        if (evMatch[1] === '明日') {
+          targetDate = addDays(today, 1);
+        } else if (evMatch[1].includes('/')) {
+          const [m, d] = evMatch[1].split('/').map((n) => n.padStart(2, '0'));
+          targetDate = `${today.slice(0, 4)}-${m}-${d}`;
+        }
+        const timeStr = evMatch[2];
+        const title = evMatch[3].trim();
+        addEvent({
+          title,
+          owner_type: 'both',
+          start_at: timeStr
+            ? `${targetDate}T${timeStr.padStart(5, '0')}:00+09:00`
+            : `${targetDate}T00:00:00+09:00`,
+          end_at: null,
+          is_all_day: !timeStr,
+          recurrence_rule: 'none',
+          memo: 'チャットより登録',
+          source: 'app',
+          is_details_revealed: true,
+        });
+        actionSummary = `予定追加: ${targetDate} ${timeStr ?? '終日'} ${title}`;
+        replyText = `予定を追加しました\n${targetDate} ${timeStr ?? '終日'} ${title}`;
+      }
+
+      // 8. 照会: 今日 / 買い物 / 精算
+      if (!replyText && text === '今日') {
+        const evs = state.events
+          .filter((e) => doesEventOccurOnDate(e, today))
+          .sort((a, b) => a.start_at.localeCompare(b.start_at));
+        const shops = state.tasks.filter((t) => t.list_type === 'shopping' && !t.is_completed);
+        const lines = [`【今日 ${today}】`];
+        if (evs.length > 0) {
+          lines.push('■ 予定');
+          for (const e of evs) {
+            const label = e.source === 'google' && !e.is_details_revealed ? 'Googleの予定' : e.title;
+            lines.push(`・${formatTimeRange(e.start_at, e.end_at, e.is_all_day)} ${label}`);
+          }
+        } else {
+          lines.push('■ 予定: なし');
+        }
+        if (shops.length > 0) {
+          lines.push('', '■ 買い物', ...shops.map((s) => `・${s.title}`));
+        }
+        replyText = lines.join('\n');
+      }
+
+      if (!replyText && text === '買い物') {
+        const shops = state.tasks.filter((t) => t.list_type === 'shopping' && !t.is_completed);
+        replyText =
+          shops.length > 0
+            ? `【買い物リスト】\n${shops.map((s) => `・${s.title}`).join('\n')}`
+            : '買い物リストは空です';
+      }
+
+      if (!replyText && text === '精算') {
+        const s = calculateSettlement(state.transactions);
+        replyText =
+          s.transfers.length > 0
+            ? `【未精算の立替】\n${s.transfers
+                .map((tr) => `・${PARTY_LABELS[tr.from]} → ${PARTY_LABELS[tr.to]} ${formatCurrency(tr.amount)}`)
+                .join('\n')}`
+            : '未精算の立替はありません';
+      }
+
+      appendChatMessage({
+        sender_user_id: currentUser.id,
+        sender_name: currentUser.display_name,
+        sender_type: 'user',
+        body: text,
+        action_summary: actionSummary,
+        source: 'app',
+      });
+
+      if (replyText) {
+        appendChatMessage({
+          sender_user_id: null,
+          sender_name: 'Futari Bot',
+          sender_type: 'bot',
+          body: replyText,
+          action_summary: actionSummary,
+          source: 'app',
+        });
+      } else if (alsoNotifyLine && isRemoteActive && supabase) {
+        try {
+          const fnName =
+            (import.meta.env.VITE_LINE_NOTIFY_FUNCTION as string | undefined) || 'line-notify';
+          await supabase.functions.invoke(fnName, {
+            body: {
+              mode: 'manual',
+              householdId: state.household.id,
+              targetLineUserId: partner?.line_user_id,
+              message: `${currentUser.display_name}: ${text}`,
+            },
+          });
+        } catch (err) {
+          console.warn('LINE forward failed:', err);
+        }
+      }
+    },
+    [
+      addEvent,
+      addTask,
+      addTransaction,
+      appendChatMessage,
+      currentUser.display_name,
+      currentUser.id,
+      currentUser.party_role,
+      isRemoteActive,
+      partner?.line_user_id,
+      state.events,
+      state.household,
+      state.tasks,
+      state.transactions,
+      toggleTaskComplete,
+      updateDailyStatus,
+    ],
   );
 
   const value: AppContextValue = {
@@ -1097,6 +1391,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     settlements: state.settlements,
     tasks: state.tasks,
     notificationLogs: state.notificationLogs,
+    chatMessages: state.chatMessages,
     toastMessage,
     showToast,
     createHousehold,
@@ -1129,6 +1424,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     updateTask,
     deleteTask,
     sendPartnerNotification,
+    sendChatMessage,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
