@@ -1,13 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   CalendarSync,
   ChevronLeft,
   ChevronRight,
-  Eye,
-  EyeOff,
   Images,
-  Lock,
-  Pencil,
   Plus,
   RefreshCw,
   Repeat,
@@ -39,14 +35,6 @@ const RECURRENCE_LABEL: Record<EventRecurrence, string> = {
   yearly: '毎年',
 };
 
-function isHiddenGoogleEvent(ev: CalendarEvent): boolean {
-  return ev.source === 'google' && !ev.is_details_revealed;
-}
-
-function getDisplayTitle(ev: CalendarEvent): string {
-  return isHiddenGoogleEvent(ev) ? 'Googleの予定' : ev.title;
-}
-
 export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string) => void }) {
   const {
     currentUser,
@@ -63,17 +51,21 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
     disconnectGoogleCalendar,
     importGoogleEvents,
     syncGoogleCalendarByUrl,
-    revealGoogleEvent,
-    hideGoogleEvent,
-    revealAllGoogleEvents,
   } = useApp();
 
   const today = getTodayKey();
   const [icalUrlInput, setIcalUrlInput] = useState('');
   const [syncingUrl, setSyncingUrl] = useState(false);
   const [syncingApi, setSyncingApi] = useState(false);
-  const [editingHiddenGoogle, setEditingHiddenGoogle] = useState(false);
   const [syncNewToGoogle, setSyncNewToGoogle] = useState(false);
+
+  // 横スワイプで前後の週・月へ移動
+  const [swipeOffsetX, setSwipeOffsetX] = useState(0);
+  const touchRef = useRef<{
+    startX: number;
+    startY: number;
+    axis: 'none' | 'x' | 'y';
+  } | null>(null);
 
   // デフォルトは「週」表示
   const [viewMode, setViewMode] = useState<'week' | 'month'>('week');
@@ -109,14 +101,6 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
   const tasksWithDue = useMemo(
     () => tasks.filter((t) => t.due_date && !t.is_completed),
     [tasks],
-  );
-
-  const myHiddenGoogleEvents = useMemo(
-    () =>
-      events
-        .filter((e) => isHiddenGoogleEvent(e) && e.created_by === currentUser.id)
-        .sort((a, b) => a.start_at.localeCompare(b.start_at)),
-    [events, currentUser.id],
   );
 
   const weekScheduleMap = useMemo(() => {
@@ -179,9 +163,41 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
     setCursorMonth(dt.getMonth());
   };
 
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    touchRef.current = { startX: t.clientX, startY: t.clientY, axis: 'none' };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const state = touchRef.current;
+    if (!state || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - state.startX;
+    const dy = t.clientY - state.startY;
+    if (state.axis === 'none') {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      state.axis = Math.abs(dx) > Math.abs(dy) * 1.15 ? 'x' : 'y';
+    }
+    if (state.axis === 'x') {
+      setSwipeOffsetX(Math.max(-56, Math.min(56, dx * 0.45)));
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const state = touchRef.current;
+    touchRef.current = null;
+    if (state && state.axis === 'x') {
+      const t = e.changedTouches[0];
+      const dx = t.clientX - state.startX;
+      if (dx <= -45) shiftPeriod(1);
+      else if (dx >= 45) shiftPeriod(-1);
+    }
+    setSwipeOffsetX(0);
+  };
+
   const openNewEvent = (targetDate = selectedDate) => {
     setEditingEvent(null);
-    setEditingHiddenGoogle(false);
     setSyncNewToGoogle(Boolean(currentUser.google_connected));
     setTitle('');
     setOwnerType('both');
@@ -197,10 +213,8 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
   const openEditEvent = (ev: CalendarEvent) => {
     const start = new Date(ev.start_at);
     const end = ev.end_at ? new Date(ev.end_at) : null;
-    const isHidden = isHiddenGoogleEvent(ev);
     setEditingEvent(ev);
-    setEditingHiddenGoogle(false);
-    setTitle(isHidden ? (ev.google_raw_title || ev.title) : ev.title);
+    setTitle(ev.title);
     setOwnerType(ev.owner_type);
     setDateStr(toDateKey(start));
     setIsAllDay(ev.is_all_day);
@@ -213,7 +227,7 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
         : '20:00',
     );
     setRecurrence(ev.recurrence_rule);
-    setMemo(isHidden ? (ev.google_raw_memo ?? '') : (ev.memo ?? ''));
+    setMemo(ev.memo ?? '');
     setEditorOpen(true);
   };
 
@@ -226,28 +240,18 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
     const endIso = isAllDay ? null : `${dateStr}T${endTime}:00+09:00`;
 
     if (editingEvent) {
-      if (isHiddenGoogleEvent(editingEvent)) {
-        // 未反映のまま本人が Google 予定本体を編集（共有表示は「Googleの予定」を維持）
-        updateEvent(editingEvent.id, {
-          google_raw_title: title.trim(),
-          google_raw_memo: memo.trim() || null,
-          start_at: startIso,
-          end_at: endIso,
-          is_all_day: isAllDay,
-        });
-      } else {
-        updateEvent(editingEvent.id, {
-          title: title.trim(),
-          google_raw_title: editingEvent.source === 'google' ? title.trim() : editingEvent.google_raw_title,
-          google_raw_memo: editingEvent.source === 'google' ? (memo.trim() || null) : editingEvent.google_raw_memo,
-          owner_type: ownerType,
-          start_at: startIso,
-          end_at: endIso,
-          is_all_day: isAllDay,
-          recurrence_rule: recurrence,
-          memo: memo.trim() || null,
-        });
-      }
+      updateEvent(editingEvent.id, {
+        title: title.trim(),
+        google_raw_title: editingEvent.source === 'google' ? title.trim() : editingEvent.google_raw_title,
+        google_raw_memo: editingEvent.source === 'google' ? (memo.trim() || null) : editingEvent.google_raw_memo,
+        owner_type: ownerType,
+        start_at: startIso,
+        end_at: endIso,
+        is_all_day: isAllDay,
+        recurrence_rule: recurrence,
+        memo: memo.trim() || null,
+        is_details_revealed: true,
+      });
     } else {
       addEvent(
         {
@@ -300,9 +304,6 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
   };
 
   const eventChipClass = (ev: CalendarEvent) => {
-    if (isHiddenGoogleEvent(ev)) {
-      return 'border border-dashed border-[#C7C7CC] bg-[#F2F2F7] text-[#636366]';
-    }
     if (ev.owner_type === 'me') return 'bg-[#0F766E]/14 text-[#0A5952]';
     if (ev.owner_type === 'partner') return 'bg-[#D97757]/16 text-[#A84A2C]';
     return 'bg-[#3B6EA5]/15 text-[#275180]';
@@ -316,7 +317,7 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
     const chips: { key: string; label: string; className: string }[] = [
       ...dayEvents.map((ev) => ({
         key: ev.id,
-        label: isHiddenGoogleEvent(ev) ? 'Google' : ev.title,
+        label: ev.title,
         className: eventChipClass(ev),
       })),
       ...dayTasks.map((t) => ({
@@ -402,9 +403,6 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
             >
               <CalendarSync className="h-3.5 w-3.5 text-[#3B6EA5]" />
               <span>Google</span>
-              {myHiddenGoogleEvents.length > 0 && (
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#3B6EA5]" />
-              )}
             </button>
 
             <div className="inline-flex rounded-lg bg-[#F2F2F7] p-0.5 text-[12px] font-medium">
@@ -440,10 +438,25 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
         </div>
       </section>
 
-      {/* WEEK VIEW (7-column grid with compact event headlines under each date) */}
+      {/* WEEK VIEW (Swipe left/right to move week) */}
       {viewMode === 'week' && (
-        <section className="border-b border-[#E5E5EA] bg-white px-1.5 pt-2 pb-2.5">
-          <div className="grid grid-cols-7 divide-x divide-[#F2F2F7]">
+        <section
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={() => {
+            touchRef.current = null;
+            setSwipeOffsetX(0);
+          }}
+          className="touch-pan-y overflow-hidden border-b border-[#E5E5EA] bg-white px-1.5 pt-2 pb-2.5"
+        >
+          <div
+            style={{
+              transform: swipeOffsetX ? `translate3d(${swipeOffsetX}px, 0, 0)` : undefined,
+              transition: swipeOffsetX === 0 ? 'transform 180ms ease-out' : undefined,
+            }}
+            className="grid grid-cols-7 divide-x divide-[#F2F2F7]"
+          >
             {weekDays.map((day, idx) => {
               const isSelected = day === selectedDate;
               const isToday = day === today;
@@ -492,59 +505,75 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
         </section>
       )}
 
-      {/* MONTH VIEW (7-column grid with compact 3-4 char event headlines under each date) */}
+      {/* MONTH VIEW (Swipe left/right to move month) */}
       {viewMode === 'month' && (
-        <section className="border-b border-[#E5E5EA] bg-white px-1.5 pt-2 pb-2">
-          <div className="mb-1 grid grid-cols-7 text-center text-[11px] font-medium">
-            {WEEKDAYS.map((w, i) => (
-              <span
-                key={w}
-                className={
-                  i === 0 ? 'text-[#D9534F]' : i === 6 ? 'text-[#3B6EA5]' : 'text-[#8E8E93]'
-                }
-              >
-                {w}
-              </span>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-7 border-t border-[#F2F2F7]">
-            {visibleMonthDays.map((day) => {
-              const isSelected = day === selectedDate;
-              const isToday = day === today;
-              const isCurrentMonth = Number(day.slice(5, 7)) - 1 === cursorMonth;
-              const bundle = monthScheduleMap.get(day);
-              const dayEvents = bundle?.events ?? [];
-              const dayTasks = bundle?.tasks ?? [];
-              const dayNum = Number(day.slice(8, 10));
-
-              return (
-                <button
-                  key={day}
-                  type="button"
-                  onClick={() => handleSelectDate(day)}
-                  className={`flex min-h-[76px] min-w-0 flex-col items-center border-b border-[#F2F2F7] px-[2px] py-1 transition ${
-                    isSelected ? 'rounded-lg bg-[#0F766E]/[0.07]' : 'active:bg-[#F2F2F7]'
-                  }`}
+        <section
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={() => {
+            touchRef.current = null;
+            setSwipeOffsetX(0);
+          }}
+          className="touch-pan-y overflow-hidden border-b border-[#E5E5EA] bg-white px-1.5 pt-2 pb-2"
+        >
+          <div
+            style={{
+              transform: swipeOffsetX ? `translate3d(${swipeOffsetX}px, 0, 0)` : undefined,
+              transition: swipeOffsetX === 0 ? 'transform 180ms ease-out' : undefined,
+            }}
+          >
+            <div className="mb-1 grid grid-cols-7 text-center text-[11px] font-medium">
+              {WEEKDAYS.map((w, i) => (
+                <span
+                  key={w}
+                  className={
+                    i === 0 ? 'text-[#D9534F]' : i === 6 ? 'text-[#3B6EA5]' : 'text-[#8E8E93]'
+                  }
                 >
-                  <span
-                    className={`flex h-6 w-6 items-center justify-center rounded-full text-[12px] tabular-nums transition ${
-                      isSelected
-                        ? 'bg-[#0F766E] font-semibold text-white'
-                        : isToday
-                          ? 'bg-[#0F766E]/12 font-semibold text-[#0F766E]'
-                          : isCurrentMonth
-                            ? 'font-medium text-[#1C1C1E]'
-                            : 'text-[#C7C7CC]'
+                  {w}
+                </span>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-7 border-t border-[#F2F2F7]">
+              {visibleMonthDays.map((day) => {
+                const isSelected = day === selectedDate;
+                const isToday = day === today;
+                const isCurrentMonth = Number(day.slice(5, 7)) - 1 === cursorMonth;
+                const bundle = monthScheduleMap.get(day);
+                const dayEvents = bundle?.events ?? [];
+                const dayTasks = bundle?.tasks ?? [];
+                const dayNum = Number(day.slice(8, 10));
+
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    onClick={() => handleSelectDate(day)}
+                    className={`flex min-h-[76px] min-w-0 flex-col items-center border-b border-[#F2F2F7] px-[2px] py-1 transition ${
+                      isSelected ? 'rounded-lg bg-[#0F766E]/[0.07]' : 'active:bg-[#F2F2F7]'
                     }`}
                   >
-                    {dayNum}
-                  </span>
+                    <span
+                      className={`flex h-6 w-6 items-center justify-center rounded-full text-[12px] tabular-nums transition ${
+                        isSelected
+                          ? 'bg-[#0F766E] font-semibold text-white'
+                          : isToday
+                            ? 'bg-[#0F766E]/12 font-semibold text-[#0F766E]'
+                            : isCurrentMonth
+                              ? 'font-medium text-[#1C1C1E]'
+                              : 'text-[#C7C7CC]'
+                      }`}
+                    >
+                      {dayNum}
+                    </span>
 
-                  {renderDayChips(dayEvents, dayTasks, 3)}
-                </button>
-              );
-            })}
+                    {renderDayChips(dayEvents, dayTasks, 3)}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </section>
       )}
@@ -588,7 +617,6 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
           ) : (
             <>
               {selectedDayEvents.map((ev, idx) => {
-                const hidden = isHiddenGoogleEvent(ev);
                 const st = ownerMeta(ev.owner_type);
                 const linkedAlbumsCount = albumCountByEvent.get(ev.id) ?? 0;
 
@@ -604,22 +632,16 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
                       onClick={() => openEditEvent(ev)}
                       className="flex min-w-0 flex-1 items-start gap-3 text-left"
                     >
-                      {hidden ? (
-                        <Lock className="mt-1 h-4 w-4 shrink-0 text-[#8E8E93]" />
-                      ) : (
-                        <span
-                          className={`mt-1 h-9 w-[3px] shrink-0 rounded-full ${st.color}`}
-                        />
-                      )}
+                      <span
+                        className={`mt-1 h-9 w-[3px] shrink-0 rounded-full ${st.color}`}
+                      />
                       <div className="min-w-0 flex-1">
-                        <p className="text-[15px] font-medium text-[#1C1C1E]">
-                          {getDisplayTitle(ev)}
-                        </p>
+                        <p className="text-[15px] font-medium text-[#1C1C1E]">{ev.title}</p>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px] text-[#8E8E93]">
                           <span className="tabular-nums">
                             {formatTimeRange(ev.start_at, ev.end_at, ev.is_all_day)}
                           </span>
-                          <span>· {hidden ? '詳細非表示' : st.label}</span>
+                          <span>· {st.label}</span>
                           {ev.recurrence_rule !== 'none' && (
                             <span className="inline-flex items-center gap-0.5">
                               <Repeat className="h-3 w-3" />
@@ -633,23 +655,13 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
                             </span>
                           )}
                         </div>
-                        {!hidden && ev.memo && (
+                        {ev.memo && (
                           <p className="mt-1 text-[12px] text-[#636366]">
                             <LinkifiedText text={ev.memo} />
                           </p>
                         )}
                       </div>
                     </button>
-
-                    {hidden && ev.created_by === currentUser.id && (
-                      <button
-                        type="button"
-                        onClick={() => revealGoogleEvent(ev.id)}
-                        className="shrink-0 rounded-lg bg-[#0F766E] px-2.5 py-1.5 text-[12px] font-semibold text-white active:scale-95"
-                      >
-                        反映
-                      </button>
-                    )}
                   </div>
                 );
               })}
@@ -675,148 +687,59 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
         </div>
       </section>
 
-      {/* SHEET 1: Event Editor / Hidden Google Event Reveal */}
+      {/* SHEET 1: Event Editor */}
       <BottomSheet
         open={editorOpen}
         onClose={() => setEditorOpen(false)}
-        title={
-          editingEvent
-            ? isHiddenGoogleEvent(editingEvent)
-              ? 'Googleの予定（詳細非表示）'
-              : '予定を編集'
-            : '新しい予定'
-        }
+        title={editingEvent ? '予定を編集' : '新しい予定'}
         footer={
-          editingEvent && isHiddenGoogleEvent(editingEvent) && !editingHiddenGoogle ? (
-            editingEvent.created_by === currentUser.id ? (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    deleteEvent(editingEvent.id);
-                    setEditorOpen(false);
-                  }}
-                  aria-label="削除"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#D9534F]"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingHiddenGoogle(true)}
-                  className="flex h-11 items-center justify-center gap-1 rounded-xl bg-white px-3.5 text-[14px] font-semibold text-[#1C1C1E]"
-                >
-                  <Pencil className="h-4 w-4" />
-                  編集
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    revealGoogleEvent(editingEvent.id);
-                    setEditorOpen(false);
-                  }}
-                  className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] text-[14px] font-semibold text-white"
-                >
-                  <Eye className="h-4 w-4" />
-                  詳細を反映
-                </button>
-              </div>
-            ) : undefined
-          ) : (
-            <div className="flex items-center gap-2">
-              {editingEvent && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    deleteEvent(editingEvent.id);
-                    setEditorOpen(false);
-                  }}
-                  aria-label="予定を削除"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#D9534F]"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              )}
-              <button
-                type="submit"
-                form="event-editor-form"
-                className="h-11 flex-1 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
-              >
-                {editingEvent ? '保存' : '追加'}
-              </button>
-            </div>
-          )
-        }
-      >
-        {editingEvent && isHiddenGoogleEvent(editingEvent) && !editingHiddenGoogle ? (
-          <div className="space-y-4">
-            <div className="rounded-2xl bg-white p-4">
-              <p className="text-[12px] text-[#8E8E93]">
-                {formatJapaneseDate(toDateKey(new Date(editingEvent.start_at)))} ·{' '}
-                {formatTimeRange(
-                  editingEvent.start_at,
-                  editingEvent.end_at,
-                  editingEvent.is_all_day,
-                )}
-              </p>
-              <p className="mt-1 text-[16px] font-semibold text-[#1C1C1E]">Googleの予定</p>
-              <p className="mt-2 text-[13px] leading-relaxed text-[#636366]">
-                現在はプライバシー保護のため、タイトルとメモは非表示になっています。「反映する」を押すと Googleカレンダーの詳細内容が夫婦カレンダーに共有されます。
-              </p>
-            </div>
-
-            {editingEvent.created_by === currentUser.id && editingEvent.google_raw_title && (
-              <div className="rounded-2xl bg-white p-4">
-                <p className="text-[11px] font-semibold text-[#8E8E93]">
-                  反映される内容（あなたのみ確認中）
-                </p>
-                <p className="mt-1 text-[15px] font-semibold text-[#1C1C1E]">
-                  {editingEvent.google_raw_title}
-                </p>
-                {editingEvent.google_raw_memo && (
-                  <p className="mt-1 text-[13px] text-[#636366]">{editingEvent.google_raw_memo}</p>
-                )}
-              </div>
-            )}
-          </div>
-        ) : (
-          <form id="event-editor-form" onSubmit={handleSave} className="space-y-4">
-            {editingEvent?.google_event_id && (
-              <p className="rounded-xl bg-white px-3.5 py-2 text-[12px] text-[#3B6EA5]">
-                Googleカレンダー連携済み（変更・削除はGoogle側にも自動反映されます）
-              </p>
-            )}
-
-            {!editingEvent && currentUser.google_connected && (
-              <label
-                htmlFor="ev-sync-google"
-                className="flex items-center justify-between rounded-2xl bg-white px-4 py-3 text-[14px]"
-              >
-                <span>Googleカレンダーにも登録</span>
-                <input
-                  id="ev-sync-google"
-                  name="syncNewToGoogle"
-                  type="checkbox"
-                  checked={syncNewToGoogle}
-                  onChange={(e) => setSyncNewToGoogle(e.target.checked)}
-                  className="h-4 w-4 accent-[#0F766E]"
-                />
-              </label>
-            )}
-
-            {editingEvent?.source === 'google' && editingEvent.is_details_revealed && (
+          <div className="flex items-center gap-2">
+            {editingEvent && (
               <button
                 type="button"
                 onClick={() => {
-                  hideGoogleEvent(editingEvent.id);
+                  deleteEvent(editingEvent.id);
                   setEditorOpen(false);
                 }}
-                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-white py-2.5 text-[13px] font-medium text-[#636366]"
+                aria-label="予定を削除"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#D9534F]"
               >
-                <EyeOff className="h-4 w-4" />
-                「Googleの予定」に戻して詳細を非表示にする
+                <Trash2 className="h-4 w-4" />
               </button>
             )}
+            <button
+              type="submit"
+              form="event-editor-form"
+              className="h-11 flex-1 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
+            >
+              {editingEvent ? '保存' : '追加'}
+            </button>
+          </div>
+        }
+      >
+        <form id="event-editor-form" onSubmit={handleSave} className="space-y-4">
+          {editingEvent?.google_event_id && (
+            <p className="rounded-xl bg-white px-3.5 py-2 text-[12px] text-[#3B6EA5]">
+              Googleカレンダー連携済み（変更・削除はGoogle側にも自動反映されます）
+            </p>
+          )}
+
+          {!editingEvent && currentUser.google_connected && (
+            <label
+              htmlFor="ev-sync-google"
+              className="flex items-center justify-between rounded-2xl bg-white px-4 py-3 text-[14px]"
+            >
+              <span>Googleカレンダーにも登録</span>
+              <input
+                id="ev-sync-google"
+                name="syncNewToGoogle"
+                type="checkbox"
+                checked={syncNewToGoogle}
+                onChange={(e) => setSyncNewToGoogle(e.target.checked)}
+                className="h-4 w-4 accent-[#0F766E]"
+              />
+            </label>
+          )}
 
             <div className="overflow-hidden rounded-2xl bg-white">
               <input
@@ -996,15 +919,14 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
               </div>
             )}
           </form>
-        )}
       </BottomSheet>
 
-      {/* SHEET 2: Google Calendar OAuth Bidirectional Sync & Selective Reveal */}
+      {/* SHEET 2: Google Calendar OAuth Bidirectional Sync */}
       <BottomSheet
         open={googleSheetOpen}
         onClose={() => setGoogleSheetOpen(false)}
         title="Googleカレンダー連携"
-        subtitle="表示・編集・削除を双方向同期（反映するまで詳細非表示）"
+        subtitle="表示・編集・削除を双方向同期"
       >
         <div className="space-y-4">
           {/* OAuth 2.0 Bidirectional Connection Card */}
@@ -1122,57 +1044,6 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
               Googleカレンダー同期を試す（サンプル予定を読込）
             </button>
           </div>
-
-          <section>
-            <div className="mb-1.5 flex items-center justify-between px-1">
-              <span className="text-[12px] font-semibold text-[#8E8E93]">
-                未反映のGoogle予定 ({myHiddenGoogleEvents.length})
-              </span>
-              {myHiddenGoogleEvents.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => revealAllGoogleEvents()}
-                  className="text-[12px] font-medium text-[#0F766E]"
-                >
-                  すべて反映
-                </button>
-              )}
-            </div>
-
-            <div className="overflow-hidden rounded-2xl bg-white">
-              {myHiddenGoogleEvents.length === 0 ? (
-                <p className="px-4 py-4 text-[13px] text-[#8E8E93]">
-                  未反映のGoogle予定はありません
-                </p>
-              ) : (
-                myHiddenGoogleEvents.map((ev, idx) => (
-                  <div
-                    key={ev.id}
-                    className={`flex items-center justify-between gap-3 px-4 py-3 ${
-                      idx > 0 ? 'border-t border-[#E5E5EA]' : ''
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[12px] text-[#8E8E93]">
-                        {formatJapaneseDate(toDateKey(new Date(ev.start_at)))} ·{' '}
-                        {formatTimeRange(ev.start_at, ev.end_at, ev.is_all_day)}
-                      </p>
-                      <p className="truncate text-[14px] font-medium text-[#1C1C1E]">
-                        {ev.google_raw_title || 'Googleの予定'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => revealGoogleEvent(ev.id)}
-                      className="shrink-0 rounded-lg bg-[#0F766E] px-3 py-1.5 text-[12px] font-semibold text-white"
-                    >
-                      反映
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
         </div>
       </BottomSheet>
     </div>

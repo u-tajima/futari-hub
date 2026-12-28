@@ -183,18 +183,18 @@ Deno.serve(async (req) => {
       .filter((item) => !sigs.has(`${item.startAt}|${item.title}`))
       .map((item) => ({
         household_id: appUser.household_id,
-        title: 'Googleの予定',
+        title: item.title,
         owner_type: 'me',
         created_by: appUser.id,
         start_at: item.startAt,
         end_at: item.endAt,
         is_all_day: item.isAllDay,
         recurrence_rule: 'none',
-        memo: null,
+        memo: item.memo,
         source: 'google',
         google_raw_title: item.title,
         google_raw_memo: item.memo,
-        is_details_revealed: false,
+        is_details_revealed: true,
       }));
 
     if (toInsert.length > 0) {

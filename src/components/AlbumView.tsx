@@ -101,7 +101,6 @@ export function AlbumView({ selectedAlbumId, onSelectAlbum, onNavigate }: AlbumV
   const sortedEventsForSelect = useMemo(
     () =>
       [...events]
-        .filter((e) => !(e.source === 'google' && !e.is_details_revealed))
         .sort((a, b) => b.start_at.localeCompare(a.start_at))
         .slice(0, 40),
     [events],

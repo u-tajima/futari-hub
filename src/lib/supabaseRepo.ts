@@ -26,6 +26,36 @@ export interface RemoteSnapshot {
   albumPhotos: AlbumPhoto[];
 }
 
+export interface HomeSnapshot {
+  household: Household | null;
+  users: AppUser[];
+  events: CalendarEvent[];
+  dailyStatuses: DailyStatus[];
+  transactions: Transaction[];
+  tasks: TaskItem[];
+}
+
+export async function tryReuseExistingSession(): Promise<AppUser | null> {
+  if (!supabase) return null;
+  try {
+    const { data } = await supabase.auth.getSession();
+    const session = data.session;
+    if (!session?.user) return null;
+    const expiresAtMs = (session.expires_at ?? 0) * 1000;
+    if (expiresAtMs > 0 && expiresAtMs < Date.now() + 60_000) return null;
+
+    const { data: userRow } = await supabase
+      .from('users')
+      .select('*')
+      .eq('auth_uid', session.user.id)
+      .maybeSingle();
+    if (!userRow) return null;
+    return normalizeUser(userRow as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
 export async function authenticateWithLineIdToken(idToken: string): Promise<AppUser> {
   if (!supabase) throw new Error('Supabase is not configured');
 
@@ -85,6 +115,144 @@ function normalizeTransaction(raw: Record<string, unknown>): Transaction {
     created_at: String(raw.created_at ?? new Date().toISOString()),
     updated_at: String(raw.updated_at ?? new Date().toISOString()),
   };
+}
+
+export async function fetchHomeSnapshot(
+  householdId: string | null,
+  todayKey: string,
+): Promise<HomeSnapshot> {
+  if (!supabase || !householdId) {
+    return {
+      household: null,
+      users: [],
+      events: [],
+      dailyStatuses: [],
+      transactions: [],
+      tasks: [],
+    };
+  }
+
+  const monthStart = `${todayKey.slice(0, 7)}-01`;
+  const [hhRes, usersRes, eventsRes, statusRes, txRes, tasksRes] = await Promise.all([
+    supabase.from('households').select('*').eq('id', householdId).maybeSingle(),
+    supabase.from('users').select('*').eq('household_id', householdId),
+    supabase
+      .from('events')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('start_at')
+      .limit(250),
+    supabase
+      .from('daily_statuses')
+      .select('*')
+      .eq('household_id', householdId)
+      .eq('target_date', todayKey),
+    supabase
+      .from('transactions')
+      .select('*')
+      .eq('household_id', householdId)
+      .gte('date', monthStart)
+      .order('date', { ascending: false }),
+    supabase
+      .from('tasks')
+      .select('*')
+      .eq('household_id', householdId)
+      .eq('is_completed', false)
+      .order('created_at', { ascending: false }),
+  ]);
+
+  return {
+    household: (hhRes.data as Household | null) ?? null,
+    users: (usersRes.data ?? []).map((u) => normalizeUser(u as Record<string, unknown>)),
+    events: (eventsRes.data ?? []) as CalendarEvent[],
+    dailyStatuses: (statusRes.data ?? []) as DailyStatus[],
+    transactions: (txRes.data ?? []).map((t) => normalizeTransaction(t as Record<string, unknown>)),
+    tasks: (tasksRes.data ?? []).map((t) => ({
+      ...(t as TaskItem),
+      subtasks: Array.isArray((t as TaskItem).subtasks) ? (t as TaskItem).subtasks : [],
+    })),
+  };
+}
+
+export async function fetchFinanceSection(householdId: string): Promise<{
+  transactions: Transaction[];
+  settlements: SettlementRecord[];
+}> {
+  if (!supabase) return { transactions: [], settlements: [] };
+  const [txRes, settleRes] = await Promise.all([
+    supabase
+      .from('transactions')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('date', { ascending: false })
+      .limit(250),
+    supabase
+      .from('settlements')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('settled_at', { ascending: false })
+      .limit(50),
+  ]);
+  return {
+    transactions: (txRes.data ?? []).map((t) => normalizeTransaction(t as Record<string, unknown>)),
+    settlements: (settleRes.data ?? []).map((s) => ({
+      ...(s as SettlementRecord),
+      transfers: Array.isArray((s as SettlementRecord).transfers)
+        ? (s as SettlementRecord).transfers
+        : [],
+    })),
+  };
+}
+
+export async function fetchAllTasksSection(householdId: string): Promise<TaskItem[]> {
+  if (!supabase) return [];
+  const { data } = await supabase
+    .from('tasks')
+    .select('*')
+    .eq('household_id', householdId)
+    .order('created_at', { ascending: false })
+    .limit(250);
+  return (data ?? []).map((t) => ({
+    ...(t as TaskItem),
+    subtasks: Array.isArray((t as TaskItem).subtasks) ? (t as TaskItem).subtasks : [],
+  }));
+}
+
+export async function fetchAlbumSection(householdId: string): Promise<{
+  albums: Album[];
+  albumPhotos: AlbumPhoto[];
+}> {
+  if (!supabase) return { albums: [], albumPhotos: [] };
+  const [albumsRes, photosRes] = await Promise.all([
+    supabase
+      .from('albums')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('album_date', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('album_photos')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('taken_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false })
+      .limit(200),
+  ]);
+  return {
+    albums: (albumsRes.data ?? []) as Album[],
+    albumPhotos: (photosRes.data ?? []) as AlbumPhoto[],
+  };
+}
+
+export async function fetchChatSection(householdId: string): Promise<ChatMessage[]> {
+  if (!supabase) return [];
+  const { data } = await supabase
+    .from('chat_messages')
+    .select('*')
+    .eq('household_id', householdId)
+    .order('created_at', { ascending: true })
+    .limit(80);
+  return (data ?? []) as ChatMessage[];
 }
 
 export async function fetchRemoteSnapshot(householdId: string | null): Promise<RemoteSnapshot> {
@@ -311,11 +479,12 @@ export interface AiParsedAction {
     | 'event'
     | 'update_event'
     | 'delete_event'
-    | 'reveal_google'
-    | 'query';
+    | 'query'
+    | 'feedback';
   items?: string[];
   keyword?: string;
   needed?: boolean;
+  clear?: boolean;
   time?: string;
   payer?: PartyId;
   bearer?: PartyId;
@@ -332,8 +501,31 @@ export interface AiParsedAction {
   recurrence?: 'none' | 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'yearly';
   subtasks?: string[];
   memo?: string;
-  all?: boolean;
+  body?: string;
+  feedback_category?: 'feature' | 'bug' | 'ui';
   target?: 'today' | 'tomorrow' | 'week' | 'shopping' | 'tasks' | 'settlement' | 'status' | 'balance';
+}
+
+export async function remoteSubmitFeedback(input: {
+  title: string;
+  body: string;
+  category?: 'feature' | 'bug' | 'ui';
+  rawText?: string;
+}): Promise<{ ok: boolean; issueNumber?: number | null; issueUrl?: string | null }> {
+  if (!supabase) return { ok: false };
+  try {
+    const { data, error } = await supabase.functions.invoke('create-github-issue', {
+      body: input,
+    });
+    if (error || !data?.ok) return { ok: false };
+    return {
+      ok: true,
+      issueNumber: data.issueNumber ?? null,
+      issueUrl: data.issueUrl ?? null,
+    };
+  } catch {
+    return { ok: false };
+  }
 }
 
 export async function remoteAiParseCommand(

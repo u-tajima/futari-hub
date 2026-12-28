@@ -24,11 +24,12 @@ interface ParsedAction {
     | 'event'
     | 'update_event'
     | 'delete_event'
-    | 'reveal_google'
-    | 'query';
+    | 'query'
+    | 'feedback';
   items?: string[];
   keyword?: string;
   needed?: boolean;
+  clear?: boolean;
   time?: string;
   payer?: PartyId;
   bearer?: PartyId;
@@ -45,7 +46,8 @@ interface ParsedAction {
   recurrence?: 'none' | 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'yearly';
   subtasks?: string[];
   memo?: string;
-  all?: boolean;
+  body?: string;
+  feedback_category?: 'feature' | 'bug' | 'ui';
   target?: 'today' | 'tomorrow' | 'week' | 'shopping' | 'tasks' | 'settlement' | 'status' | 'balance';
 }
 
@@ -75,13 +77,14 @@ const COMMAND_SCHEMA = {
               'event',
               'update_event',
               'delete_event',
-              'reveal_google',
               'query',
+              'feedback',
             ],
           },
           items: { type: 'array', items: { type: 'string' } },
           keyword: { type: 'string' },
           needed: { type: 'boolean' },
+          clear: { type: 'boolean' },
           time: { type: 'string' },
           payer: { type: 'string', enum: ['husband', 'wife', 'house'] },
           bearer: { type: 'string', enum: ['husband', 'wife', 'house'] },
@@ -104,7 +107,8 @@ const COMMAND_SCHEMA = {
           },
           subtasks: { type: 'array', items: { type: 'string' } },
           memo: { type: 'string' },
-          all: { type: 'boolean' },
+          body: { type: 'string' },
+          feedback_category: { type: 'string', enum: ['feature', 'bug', 'ui'] },
           target: {
             type: 'string',
             enum: [
@@ -199,8 +203,8 @@ async function parseWithGemini(
     '- 手続き/やることタスク追加 → type="add_project", title, date(期限YYYY-MM-DD任意), assignee("husband"|"wife"|"none"), subtasks([...]), memo',
     '- ルーティン家事追加 → type="add_routine", title, recurrence("daily"|"weekly"|"biweekly"|"monthly"), assignee, date(次回日任意)',
     '- タスク・家事完了 → type="complete_task", keyword',
-    '- 今日の夕飯要否 → type="dinner", needed=true/false',
-    '- 帰宅予定 → type="return_time", time',
+    '- 今日の夕飯要否 → type="dinner", needed=true/false（未定に戻す場合は clear=true）',
+    '- 帰宅予定 → type="return_time", time（未定に戻す場合は clear=true）',
     '- 支出・立替記録 → type="expense", payer(既定は発言者), bearer(既定は"house"), amount(円), merchant, category, date(既定は今日), memo',
     '- 明細/立替取消 → type="delete_expense", keyword(店名や用途、指定なければ空文字で最新1件)',
     '- 未精算立替の一括精算 → type="settle", memo(任意)',
@@ -208,8 +212,8 @@ async function parseWithGemini(
     '- 予定追加 → type="event", date("YYYY-MM-DD"), start_time("HH:MM"または""), end_time("HH:MM"または""), title, owner("me"|"partner"|"both"), recurrence("none"|"weekly"|"monthly"|"yearly"), memo',
     '- 予定変更 → type="update_event", keyword(元タイトル), date(任意), start_time(任意), end_time(任意), new_title(任意)',
     '- 予定削除・キャンセル → type="delete_event", keyword(タイトル), date(任意)',
-    '- Google未反映予定の反映 → type="reveal_google", date(任意), all(全部ならtrue)',
     '- 照会質問 → type="query", target="today"|"tomorrow"|"week"|"shopping"|"tasks"|"settlement"|"status"|"balance"',
+    '- このアプリ自体への改修要望・機能アイデア・UI改善・不具合報告 → type="feedback", title(件名), body(詳細), feedback_category("feature"|"bug"|"ui")',
     '- 挨拶・雑談・返事など明確な操作意図がない場合は必ず {"actions": []} を返す。',
   ].join('\n');
 
@@ -547,7 +551,6 @@ Deno.serve(async (req) => {
           '・「残業だから夕飯いらない、21時帰り」',
           '・「明日の19時に渋谷でディナー」',
           '・「明日のディナー19時半に変更 / キャンセル」',
-          '・「明日のGoogleの予定反映して」',
           '■ 家計・精算',
           '・「昨日ドラッグストアで3600円立て替えた」',
           '・「さっきの立替消して」「全部精算済みにした」',
@@ -713,20 +716,22 @@ Deno.serve(async (req) => {
           } else {
             replyParts.push(`「${kw}」に該当する未完了タスクは見つかりませんでした`);
           }
-        } else if (act.type === 'dinner' && typeof act.needed === 'boolean' && senderUser) {
+        } else if (act.type === 'dinner' && senderUser && (typeof act.needed === 'boolean' || act.clear)) {
+          const val = act.clear ? null : (act.needed ?? null);
           await supabase.from('daily_statuses').upsert(
             {
               household_id: householdId,
               user_id: senderUser.id,
               target_date: today,
-              dinner_needed: act.needed,
+              dinner_needed: val,
             },
             { onConflict: 'user_id,target_date' },
           );
-          summaries.push(`${senderName}: 夕飯${act.needed ? 'いる' : '不要'}`);
-          replyParts.push(`${senderName}の夕飯: ${act.needed ? 'いる' : '不要'}`);
-        } else if (act.type === 'return_time' && act.time?.trim() && senderUser) {
-          const val = act.time.trim().slice(0, 24);
+          const label = val === true ? 'いる' : val === false ? '不要' : '未定';
+          summaries.push(`${senderName}: 夕飯${label}`);
+          replyParts.push(`${senderName}の夕飯: ${label}`);
+        } else if (act.type === 'return_time' && senderUser && (act.time?.trim() || act.clear)) {
+          const val = act.clear ? null : act.time!.trim().slice(0, 24);
           await supabase.from('daily_statuses').upsert(
             {
               household_id: householdId,
@@ -736,8 +741,8 @@ Deno.serve(async (req) => {
             },
             { onConflict: 'user_id,target_date' },
           );
-          summaries.push(`${senderName}: 帰宅 ${val}`);
-          replyParts.push(`${senderName}の帰宅予定: ${val}`);
+          summaries.push(`${senderName}: 帰宅 ${val ?? '未定'}`);
+          replyParts.push(`${senderName}の帰宅予定: ${val ?? '未定'}`);
         } else if (act.type === 'expense' && act.amount && act.amount > 0) {
           const payer: PartyId = act.payer ?? senderRole;
           const bearer: PartyId = act.bearer ?? 'house';
@@ -912,34 +917,60 @@ Deno.serve(async (req) => {
           } else {
             replyParts.push(`「${act.keyword.trim()}」の予定が見つかりませんでした`);
           }
-        } else if (act.type === 'reveal_google' && senderUser) {
-          let q = supabase
-            .from('events')
-            .select('id, google_raw_title, google_raw_memo')
-            .eq('household_id', householdId)
-            .eq('created_by', senderUser.id)
-            .eq('source', 'google')
-            .eq('is_details_revealed', false);
-          if (!act.all && act.date && /^\d{4}-\d{2}-\d{2}$/.test(act.date)) {
-            q = q.gte('start_at', `${act.date}T00:00:00+09:00`).lte('start_at', `${act.date}T23:59:59+09:00`);
-          }
-          const { data: targets } = await q;
-          if (targets?.length) {
-            for (const t of targets) {
-              await supabase
-                .from('events')
-                .update({
-                  title: t.google_raw_title || 'Googleの予定',
-                  memo: t.google_raw_memo ?? null,
-                  is_details_revealed: true,
-                })
-                .eq('id', t.id);
+        } else if (act.type === 'feedback' && (act.title?.trim() || act.body?.trim())) {
+          const fbTitle = (act.title?.trim() || text).slice(0, 120);
+          const fbBody = (act.body?.trim() || text).trim();
+          const fbCat =
+            act.feedback_category === 'bug' || act.feedback_category === 'ui'
+              ? act.feedback_category
+              : 'feature';
+          const ghToken = (
+            Deno.env.get('GITHUB_ISSUE_TOKEN') ??
+            Deno.env.get('GITHUB_TOKEN') ??
+            ''
+          ).trim();
+          const ghRepo = (Deno.env.get('GITHUB_REPO') ?? 'u-tajima/futari-hub').trim();
+          let issueNumber: number | null = null;
+          let issueUrl: string | null = null;
+
+          if (ghToken) {
+            const ghRes = await fetch(`https://api.github.com/repos/${ghRepo}/issues`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${ghToken}`,
+                Accept: 'application/vnd.github+json',
+                'Content-Type': 'application/json',
+                'X-GitHub-Api-Version': '2022-11-28',
+              },
+              body: JSON.stringify({
+                title: `[${fbCat === 'bug' ? 'Bug' : fbCat === 'ui' ? 'UI' : '要望'}] ${fbTitle}`,
+                body: `${fbBody}\n\n---\n- 送信者: ${senderName}\n- 経由: LINEチャット\n- 原文: ${text}`,
+              }),
+            });
+            if (ghRes.ok) {
+              const created = (await ghRes.json()) as { number?: number; html_url?: string };
+              issueNumber = created.number ?? null;
+              issueUrl = created.html_url ?? null;
             }
-            summaries.push(`Google予定反映 (${targets.length}件)`);
-            replyParts.push(`Googleの予定${targets.length}件の詳細をカレンダーに反映しました`);
-          } else {
-            replyParts.push('反映できる未公開のGoogle予定はありませんでした');
           }
+
+          await supabase.from('feedback_requests').insert({
+            household_id: householdId,
+            user_id: senderUser?.id ?? null,
+            title: fbTitle,
+            body: fbBody,
+            category: fbCat,
+            source: 'line',
+            github_issue_number: issueNumber,
+            github_issue_url: issueUrl,
+          });
+
+          summaries.push(issueNumber ? `要望登録 (#${issueNumber})` : '要望メモ保存');
+          replyParts.push(
+            issueNumber
+              ? `改修要望を GitHub Issue #${issueNumber} に登録しました: ${fbTitle}`
+              : `改修要望を記録しました: ${fbTitle}`,
+          );
         } else if (act.type === 'query') {
           if (act.target === 'today' || act.target === 'tomorrow') {
             const dKey = act.target === 'tomorrow' ? jstDateKey(1) : today;
@@ -970,7 +1001,7 @@ Deno.serve(async (req) => {
                       minute: '2-digit',
                       timeZone: 'Asia/Tokyo',
                     });
-                const lbl = e.source === 'google' && !e.is_details_revealed ? 'Googleの予定' : e.title;
+                const lbl = e.title;
                 lines.push(`・${t} ${lbl}`);
               }
             } else {
@@ -998,7 +1029,7 @@ Deno.serve(async (req) => {
                 const tm = e.is_all_day
                   ? '終日'
                   : dt.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tokyo' });
-                const lbl = e.source === 'google' && !e.is_details_revealed ? 'Googleの予定' : e.title;
+                const lbl = e.title;
                 lines.push(`・${md} ${tm} ${lbl}`);
               }
               replyParts.push(lines.join('\n'));

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import {
   Bot,
   Calendar,
@@ -9,16 +9,30 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { AlbumView } from './components/AlbumView';
-import { CalendarView } from './components/CalendarView';
-import { ChatView } from './components/ChatView';
-import { FinanceView } from './components/FinanceView';
 import { HomeView } from './components/HomeView';
 import { PairingView } from './components/PairingView';
-import { SettingsSheet } from './components/SettingsSheet';
-import { TasksView } from './components/TasksView';
 import { AppProvider, useApp } from './store/AppContext';
 import type { TabId } from './types/models';
+
+// 起動高速化: ホーム以外の画面・ドロワーは初回アクセス時まで遅延ロード
+const CalendarView = lazy(() =>
+  import('./components/CalendarView').then((m) => ({ default: m.CalendarView })),
+);
+const FinanceView = lazy(() =>
+  import('./components/FinanceView').then((m) => ({ default: m.FinanceView })),
+);
+const TasksView = lazy(() =>
+  import('./components/TasksView').then((m) => ({ default: m.TasksView })),
+);
+const AlbumView = lazy(() =>
+  import('./components/AlbumView').then((m) => ({ default: m.AlbumView })),
+);
+const ChatView = lazy(() =>
+  import('./components/ChatView').then((m) => ({ default: m.ChatView })),
+);
+const SettingsSheet = lazy(() =>
+  import('./components/SettingsSheet').then((m) => ({ default: m.SettingsSheet })),
+);
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof Home }[] = [
   { id: 'home', label: 'ホーム', icon: Home },
@@ -36,12 +50,33 @@ const TAB_TITLE: Record<TabId, string> = {
   album: 'アルバム',
 };
 
+function ViewFallback() {
+  return (
+    <div className="flex h-48 items-center justify-center">
+      <div className="h-5 w-5 animate-spin rounded-full border-2 border-[#0F766E] border-t-transparent" />
+    </div>
+  );
+}
+
 function AppShell() {
-  const { ready, household, currentUser, inLineClient, toastMessage } = useApp();
+  const { ready, household, currentUser, inLineClient, toastMessage, ensureSectionLoaded } =
+    useApp();
   const [activeTab, setActiveTab] = useState<TabId>('home');
   const [selectedAlbumId, setSelectedAlbumId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+
+  // タブ切替時・ドロワー開放時に必要なデータだけ遅延取得
+  useEffect(() => {
+    if (activeTab === 'finance') ensureSectionLoaded('finance');
+    else if (activeTab === 'tasks') ensureSectionLoaded('tasks');
+    else if (activeTab === 'album') ensureSectionLoaded('album');
+    else if (activeTab === 'calendar') ensureSectionLoaded('album');
+  }, [activeTab, ensureSectionLoaded]);
+
+  useEffect(() => {
+    if (aiDrawerOpen) ensureSectionLoaded('chat');
+  }, [aiDrawerOpen, ensureSectionLoaded]);
 
   const openAlbum = (albumId?: string) => {
     setSelectedAlbumId(albumId ?? null);
@@ -102,19 +137,19 @@ function AppShell() {
 
       {/* Main Content */}
       <main className="no-scrollbar min-h-0 flex-1 overflow-y-auto">
-        {activeTab === 'home' && (
-          <HomeView onNavigate={setActiveTab} onOpenAlbum={openAlbum} />
-        )}
-        {activeTab === 'calendar' && <CalendarView onOpenAlbum={openAlbum} />}
-        {activeTab === 'finance' && <FinanceView onOpenAlbum={openAlbum} />}
-        {activeTab === 'tasks' && <TasksView />}
-        {activeTab === 'album' && (
-          <AlbumView
-            selectedAlbumId={selectedAlbumId}
-            onSelectAlbum={setSelectedAlbumId}
-            onNavigate={setActiveTab}
-          />
-        )}
+        {activeTab === 'home' && <HomeView onNavigate={setActiveTab} />}
+        <Suspense fallback={<ViewFallback />}>
+          {activeTab === 'calendar' && <CalendarView onOpenAlbum={openAlbum} />}
+          {activeTab === 'finance' && <FinanceView onOpenAlbum={openAlbum} />}
+          {activeTab === 'tasks' && <TasksView />}
+          {activeTab === 'album' && (
+            <AlbumView
+              selectedAlbumId={selectedAlbumId}
+              onSelectAlbum={setSelectedAlbumId}
+              onNavigate={setActiveTab}
+            />
+          )}
+        </Suspense>
       </main>
 
       {/* Subtle Floating Toast */}
@@ -131,7 +166,7 @@ function AppShell() {
         </div>
       )}
 
-      {/* Standard iOS 5-Tab Bar (Ienon-style core tabs) */}
+      {/* Standard iOS 5-Tab Bar */}
       <nav
         aria-label="メインナビゲーション"
         className="grid shrink-0 grid-cols-5 border-t border-[#E5E5EA] bg-white/92 pt-1.5 backdrop-blur-xl"
@@ -161,7 +196,7 @@ function AppShell() {
         })}
       </nav>
 
-      {/* AI Command / Notification Overlay (compact drawer, not a main chat tab) */}
+      {/* AI Command / Notification Overlay */}
       {aiDrawerOpen && (
         <div className="fixed inset-0 z-40 mx-auto flex max-w-[480px] flex-col bg-[#F2F2F7]">
           <div
@@ -187,12 +222,18 @@ function AppShell() {
             className="min-h-0 flex-1 overflow-hidden"
             style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
           >
-            <ChatView />
+            <Suspense fallback={<ViewFallback />}>
+              <ChatView />
+            </Suspense>
           </div>
         </div>
       )}
 
-      <SettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

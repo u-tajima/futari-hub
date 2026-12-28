@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -16,6 +17,11 @@ import { calculateSettlement } from '../lib/settlement';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   authenticateWithLineIdToken,
+  fetchAlbumSection,
+  fetchAllTasksSection,
+  fetchChatSection,
+  fetchFinanceSection,
+  fetchHomeSnapshot,
   fetchRemoteSnapshot,
   remoteAiParseCommand,
   remoteCreateHousehold,
@@ -28,8 +34,10 @@ import {
   remoteGooglePhotosImportSession,
   remoteJoinHousehold,
   remoteStartGoogleOAuth,
+  remoteSubmitFeedback,
   remoteSyncGoogleCalendar,
   remoteUploadAlbumPhoto,
+  tryReuseExistingSession,
   type AiParsedAction,
 } from '../lib/supabaseRepo';
 import {
@@ -54,6 +62,9 @@ import {
 } from '../types/models';
 
 const STORAGE_KEY = 'futari_hub_state_v2';
+const REMOTE_CACHE_KEY = 'futari_hub_remote_cache_v1';
+
+export type LazySection = 'finance' | 'tasks' | 'album' | 'chat';
 
 interface AppContextValue {
   ready: boolean;
@@ -169,6 +180,9 @@ interface AppContextValue {
   uploadLocalPhotos: (albumId: string, files: FileList | File[]) => Promise<number>;
   deleteAlbumPhoto: (photoId: string) => void;
   setAlbumCover: (albumId: string, photoUrl: string) => void;
+
+  // On-demand lazy data loading per tab
+  ensureSectionLoaded: (section: LazySection) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -233,12 +247,35 @@ function runDb(op: PromiseLike<{ error: { message?: string } | null }>, label: s
   );
 }
 
+function loadRemoteCache(): PersistedState | null {
+  if (!isSupabaseConfigured || !isLiffConfigured) return null;
+  try {
+    const raw = localStorage.getItem(REMOTE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PersistedState;
+    if (parsed && parsed.household?.id && Array.isArray(parsed.users) && parsed.users.length > 0) {
+      return {
+        ...createInitialSeed(),
+        ...parsed,
+        chatMessages: Array.isArray(parsed.chatMessages) ? parsed.chatMessages : [],
+        albums: Array.isArray(parsed.albums) ? parsed.albums : [],
+        albumPhotos: Array.isArray(parsed.albumPhotos) ? parsed.albumPhotos : [],
+      };
+    }
+  } catch {
+    // ignore corrupted cache
+  }
+  return null;
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<PersistedState>(() => loadState());
-  const [ready, setReady] = useState(false);
-  const [isRemoteActive, setIsRemoteActive] = useState(false);
+  const initialRemoteCache = useMemo(() => loadRemoteCache(), []);
+  const [state, setState] = useState<PersistedState>(() => initialRemoteCache ?? loadState());
+  const [ready, setReady] = useState<boolean>(() => Boolean(initialRemoteCache));
+  const [isRemoteActive, setIsRemoteActive] = useState<boolean>(() => Boolean(initialRemoteCache));
   const [liffSession, setLiffSession] = useState<LiffSession | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const loadedSectionsRef = useRef<Set<LazySection>>(new Set());
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -250,21 +287,61 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
-  // Persist local demo state only when not running against Supabase
+  // Persist local demo state OR SWR remote cache (debounced)
   useEffect(() => {
-    if (isRemoteActive) return;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // ignore storage quota errors
-    }
+    const key = isRemoteActive ? REMOTE_CACHE_KEY : STORAGE_KEY;
+    if (isRemoteActive && !state.household?.id) return;
+    const timer = window.setTimeout(() => {
+      try {
+        // Keep cache compact for fast JSON parse on next launch
+        const payload: PersistedState = isRemoteActive
+          ? {
+              ...state,
+              transactions: state.transactions.slice(0, 120),
+              chatMessages: state.chatMessages.slice(-40),
+              albumPhotos: state.albumPhotos.slice(0, 80),
+            }
+          : state;
+        localStorage.setItem(key, JSON.stringify(payload));
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
   }, [state, isRemoteActive]);
+
+  // Phase 1: Home-only lightweight fetch for fast startup
+  const reloadHomeOnly = useCallback(async (householdId: string, me?: AppUser) => {
+    const today = getTodayKey();
+    const snap = await fetchHomeSnapshot(householdId, today);
+    setState((prev) => {
+      const users = snap.users.length > 0 ? snap.users : me ? [me] : prev.users;
+      // Preserve previously fetched secondary history when finance/tasks already loaded
+      const transactions = loadedSectionsRef.current.has('finance')
+        ? prev.transactions
+        : snap.transactions;
+      const tasks = loadedSectionsRef.current.has('tasks') ? prev.tasks : snap.tasks;
+      return {
+        ...prev,
+        household: snap.household,
+        users,
+        currentUserId: me?.id ?? prev.currentUserId,
+        events: snap.events,
+        dailyStatuses: snap.dailyStatuses,
+        transactions,
+        tasks,
+      };
+    });
+  }, []);
 
   const reloadRemoteHousehold = useCallback(async (householdId: string, me?: AppUser) => {
     const snap = await fetchRemoteSnapshot(householdId);
+    loadedSectionsRef.current.add('finance');
+    loadedSectionsRef.current.add('tasks');
+    loadedSectionsRef.current.add('album');
+    loadedSectionsRef.current.add('chat');
     setState((prev) => {
-      const users =
-        snap.users.length > 0 ? snap.users : me ? [me] : prev.users;
+      const users = snap.users.length > 0 ? snap.users : me ? [me] : prev.users;
       return {
         ...prev,
         household: snap.household,
@@ -282,42 +359,108 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  // Bootstrap LIFF + Supabase Auth session
+  // Phase 2: On-demand section fetch when user navigates away from Home
+  const ensureSectionLoaded = useCallback(
+    (section: LazySection) => {
+      const hhId = state.household?.id;
+      if (!isRemoteActive || !hhId || loadedSectionsRef.current.has(section)) return;
+      loadedSectionsRef.current.add(section);
+
+      void (async () => {
+        try {
+          if (section === 'finance') {
+            const data = await fetchFinanceSection(hhId);
+            setState((prev) => ({
+              ...prev,
+              transactions: data.transactions,
+              settlements: data.settlements,
+            }));
+          } else if (section === 'tasks') {
+            const allTasks = await fetchAllTasksSection(hhId);
+            setState((prev) => ({ ...prev, tasks: allTasks }));
+          } else if (section === 'album') {
+            const data = await fetchAlbumSection(hhId);
+            setState((prev) => ({
+              ...prev,
+              albums: data.albums,
+              albumPhotos: data.albumPhotos,
+            }));
+          } else if (section === 'chat') {
+            const msgs = await fetchChatSection(hhId);
+            setState((prev) => ({ ...prev, chatMessages: msgs }));
+          }
+        } catch (err) {
+          loadedSectionsRef.current.delete(section);
+          console.error(`[lazy-load:${section}]`, err);
+        }
+      })();
+    },
+    [isRemoteActive, state.household?.id],
+  );
+
+  // Fast Bootstrap: Reuse existing Supabase JWT + Home-only fetch in parallel with LIFF init
   useEffect(() => {
     let active = true;
 
     async function bootstrap() {
-      const session = await initLiffSession();
-      if (!active) return;
-      setLiffSession(session);
+      const liffPromise = initLiffSession();
 
-      if (isSupabaseConfigured && isLiffConfigured && session.idToken) {
-        try {
-          const appUser = await authenticateWithLineIdToken(session.idToken);
-          if (!active) return;
+      // Fast path: reuse valid Supabase session immediately without waiting for LINE cold auth
+      let reusedUser: AppUser | null = null;
+      if (isSupabaseConfigured && isLiffConfigured) {
+        reusedUser = await tryReuseExistingSession();
+        if (active && reusedUser) {
           setIsRemoteActive(true);
-
-          if (appUser.household_id) {
-            await reloadRemoteHousehold(appUser.household_id, appUser);
+          if (reusedUser.household_id) {
+            await reloadHomeOnly(reusedUser.household_id, reusedUser);
           } else {
             setState((prev) => ({
               ...prev,
               household: null,
-              users: [appUser],
-              currentUserId: appUser.id,
-              events: [],
-              dailyStatuses: [],
-              transactions: [],
-              settlements: [],
-              tasks: [],
-              chatMessages: [],
-              albums: [],
-              albumPhotos: [],
+              users: [reusedUser!],
+              currentUserId: reusedUser!.id,
             }));
           }
-        } catch (err) {
-          console.error('LINE -> Supabase auth failed, falling back to demo mode:', err);
-          showToast('デモモードで起動しました');
+          if (active) setReady(true);
+        }
+      }
+
+      const session = await liffPromise;
+      if (!active) return;
+      setLiffSession(session);
+
+      if (isSupabaseConfigured && isLiffConfigured && session.idToken) {
+        // Only call line-auth Edge Function if no valid reused session or different LINE user
+        const needsLineAuth = !reusedUser || reusedUser.line_user_id !== session.userId;
+        if (needsLineAuth) {
+          try {
+            const appUser = await authenticateWithLineIdToken(session.idToken);
+            if (!active) return;
+            setIsRemoteActive(true);
+            loadedSectionsRef.current.clear();
+
+            if (appUser.household_id) {
+              await reloadHomeOnly(appUser.household_id, appUser);
+            } else {
+              setState((prev) => ({
+                ...prev,
+                household: null,
+                users: [appUser],
+                currentUserId: appUser.id,
+                events: [],
+                dailyStatuses: [],
+                transactions: [],
+                settlements: [],
+                tasks: [],
+                chatMessages: [],
+                albums: [],
+                albumPhotos: [],
+              }));
+            }
+          } catch (err) {
+            console.error('LINE -> Supabase auth failed, falling back to demo mode:', err);
+            if (!reusedUser) showToast('デモモードで起動しました');
+          }
         }
       }
 
@@ -328,38 +471,79 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [reloadRemoteHousehold, showToast]);
+  }, [reloadHomeOnly, showToast]);
 
-  // Supabase Realtime multi-table sync when connected
+  // Targeted Supabase Realtime sync (reloads only the affected slice)
   useEffect(() => {
     if (!isRemoteActive || !supabase || !state.household?.id) return;
     const hhId = state.household.id;
-    const tables = [
-      'households',
-      'users',
-      'events',
-      'daily_statuses',
-      'transactions',
-      'settlements',
-      'tasks',
-      'chat_messages',
-      'albums',
-      'album_photos',
-    ];
+    const homeTables = ['households', 'users', 'events', 'daily_statuses'];
 
     const channel = supabase.channel(`futari-household:${hhId}`);
-    for (const table of tables) {
+    for (const table of homeTables) {
       const filter = table === 'households' ? `id=eq.${hhId}` : `household_id=eq.${hhId}`;
       channel.on('postgres_changes', { event: '*', schema: 'public', table, filter }, () => {
-        void reloadRemoteHousehold(hhId);
+        void reloadHomeOnly(hhId);
       });
     }
+    for (const table of ['transactions', 'settlements']) {
+      channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table, filter: `household_id=eq.${hhId}` },
+        () => {
+          if (loadedSectionsRef.current.has('finance')) {
+            void fetchFinanceSection(hhId).then((d) =>
+              setState((prev) => ({ ...prev, transactions: d.transactions, settlements: d.settlements })),
+            );
+          } else {
+            void reloadHomeOnly(hhId);
+          }
+        },
+      );
+    }
+    channel.on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'tasks', filter: `household_id=eq.${hhId}` },
+      () => {
+        if (loadedSectionsRef.current.has('tasks')) {
+          void fetchAllTasksSection(hhId).then((allTasks) =>
+            setState((prev) => ({ ...prev, tasks: allTasks })),
+          );
+        } else {
+          void reloadHomeOnly(hhId);
+        }
+      },
+    );
+    for (const table of ['albums', 'album_photos']) {
+      channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table, filter: `household_id=eq.${hhId}` },
+        () => {
+          if (loadedSectionsRef.current.has('album')) {
+            void fetchAlbumSection(hhId).then((d) =>
+              setState((prev) => ({ ...prev, albums: d.albums, albumPhotos: d.albumPhotos })),
+            );
+          }
+        },
+      );
+    }
+    channel.on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'chat_messages', filter: `household_id=eq.${hhId}` },
+      () => {
+        if (loadedSectionsRef.current.has('chat')) {
+          void fetchChatSection(hhId).then((msgs) =>
+            setState((prev) => ({ ...prev, chatMessages: msgs })),
+          );
+        }
+      },
+    );
     channel.subscribe();
 
     return () => {
       supabase?.removeChannel(channel);
     };
-  }, [isRemoteActive, state.household?.id, reloadRemoteHousehold]);
+  }, [isRemoteActive, state.household?.id, reloadHomeOnly]);
 
   const currentUser = useMemo(() => {
     return state.users.find((u) => u.id === state.currentUserId) ?? state.users[0];
@@ -760,18 +944,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
         created.push({
           id: makeUuid(),
           household_id: hhId,
-          title: 'Googleの予定',
+          title: item.title,
           owner_type: 'me',
           created_by: currentUser.id,
           start_at: item.startAt,
           end_at: item.endAt,
           is_all_day: item.isAllDay,
           recurrence_rule: 'none',
-          memo: null,
+          memo: item.memo,
           source: 'google',
           google_raw_title: item.title,
           google_raw_memo: item.memo,
-          is_details_revealed: false,
+          is_details_revealed: true,
         });
       }
 
@@ -784,7 +968,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       showToast(
         created.length > 0
-          ? `Googleカレンダーから${created.length}件読み込みました（詳細非表示）`
+          ? `Googleカレンダーから${created.length}件読み込みました`
           : '新しいGoogle予定はありませんでした',
       );
       return created.length;
@@ -1413,7 +1597,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
             '・「残業だから夕飯いらない、21時帰り」',
             '・「明日の19時に渋谷でディナー」',
             '・「明日のディナー19時半に変更 / キャンセル」',
-            '・「明日のGoogleの予定反映して」',
             '■ 家計・精算',
             '・「昨日ドラッグストアで3600円立て替えた」',
             '・「さっきの立替消して」「全部精算済みにした」',
@@ -1456,7 +1639,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const boughtKw = (boughtPrefix?.[1] ?? boughtSuffix?.[1] ?? '').trim();
 
         const dinnerMatch = text.match(
-          /^(?:夕飯|夜ご飯|晩ご飯)[\s　]*(いる|要る|あり|必要|いらない|不要|なし)$/,
+          /^(?:夕飯|夜ご飯|晩ご飯)[\s　]*(いる|要る|あり|必要|いらない|不要|なし|未定)$/,
         );
         const returnMatch = text.match(/^(?:帰宅|帰る)[\s　:：]+(.+)$/);
         const advMatch = text.match(
@@ -1472,11 +1655,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         } else if (boughtKw) {
           actions = [{ type: 'bought', keyword: boughtKw }];
         } else if (dinnerMatch) {
-          actions = [
-            { type: 'dinner', needed: ['いる', '要る', 'あり', '必要'].includes(dinnerMatch[1]) },
-          ];
+          actions =
+            dinnerMatch[1] === '未定'
+              ? [{ type: 'dinner', clear: true }]
+              : [{ type: 'dinner', needed: ['いる', '要る', 'あり', '必要'].includes(dinnerMatch[1]) }];
         } else if (returnMatch) {
-          actions = [{ type: 'return_time', time: returnMatch[1].trim().slice(0, 24) }];
+          const val = returnMatch[1].trim().slice(0, 24);
+          actions = val === '未定' ? [{ type: 'return_time', clear: true }] : [{ type: 'return_time', time: val }];
         } else if (advMatch) {
           const amount = Number(advMatch[3].replace(/,/g, ''));
           if (Number.isFinite(amount) && amount > 0) {
@@ -1638,15 +1823,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
           } else {
             replyParts.push(`「${act.keyword.trim()}」に該当する未完了タスクは見つかりませんでした`);
           }
-        } else if (act.type === 'dinner' && typeof act.needed === 'boolean') {
-          updateDailyStatus({ dinner_needed: act.needed });
-          summaries.push(`${currentUser.display_name}: 夕飯${act.needed ? 'いる' : '不要'}`);
-          replyParts.push(`${currentUser.display_name}の夕飯: ${act.needed ? 'いる' : '不要'}`);
-        } else if (act.type === 'return_time' && act.time?.trim()) {
-          const val = act.time.trim().slice(0, 24);
+        } else if (act.type === 'dinner' && (typeof act.needed === 'boolean' || act.clear)) {
+          const val = act.clear ? null : (act.needed ?? null);
+          updateDailyStatus({ dinner_needed: val });
+          const label = val === true ? 'いる' : val === false ? '不要' : '未定';
+          summaries.push(`${currentUser.display_name}: 夕飯${label}`);
+          replyParts.push(`${currentUser.display_name}の夕飯: ${label}`);
+        } else if (act.type === 'return_time' && (act.time?.trim() || act.clear)) {
+          const val = act.clear ? null : act.time!.trim().slice(0, 24);
           updateDailyStatus({ return_time: val });
-          summaries.push(`${currentUser.display_name}: 帰宅 ${val}`);
-          replyParts.push(`${currentUser.display_name}の帰宅予定: ${val}`);
+          summaries.push(`${currentUser.display_name}: 帰宅 ${val ?? '未定'}`);
+          replyParts.push(`${currentUser.display_name}の帰宅予定: ${val ?? '未定'}`);
         } else if (act.type === 'expense' && act.amount && act.amount > 0) {
           const payer: PartyId = act.payer ?? currentUser.party_role;
           const bearer: PartyId = act.bearer ?? 'house';
@@ -1786,30 +1973,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
           } else {
             replyParts.push(`「${act.keyword.trim()}」の予定が見つかりませんでした`);
           }
-        } else if (act.type === 'reveal_google') {
-          if (act.all || !act.date) {
-            const count = revealAllGoogleEvents();
-            if (count > 0) {
-              summaries.push(`Google予定反映 (${count}件)`);
-              replyParts.push(`Googleの予定${count}件の詳細をカレンダーに反映しました`);
-            } else {
-              replyParts.push('反映できる未公開のGoogle予定はありませんでした');
-            }
+        } else if (act.type === 'feedback' && (act.title?.trim() || act.body?.trim())) {
+          const fbTitle = (act.title?.trim() || text).slice(0, 120);
+          const fbBody = (act.body?.trim() || text).trim();
+          const res = await remoteSubmitFeedback({
+            title: fbTitle,
+            body: fbBody,
+            category: act.feedback_category ?? 'feature',
+            rawText: text,
+          });
+          if (res.ok && res.issueNumber) {
+            summaries.push(`要望登録 (#${res.issueNumber})`);
+            replyParts.push(`改修要望を GitHub Issue #${res.issueNumber} に登録しました: ${fbTitle}`);
           } else {
-            const targets = state.events.filter(
-              (e) =>
-                e.source === 'google' &&
-                !e.is_details_revealed &&
-                e.created_by === currentUser.id &&
-                doesEventOccurOnDate(e, act.date!),
-            );
-            if (targets.length > 0) {
-              for (const t of targets) revealGoogleEvent(t.id);
-              summaries.push(`Google予定反映 (${targets.length}件)`);
-              replyParts.push(`${act.date}のGoogle予定${targets.length}件を反映しました`);
-            } else {
-              replyParts.push(`${act.date}に未公開のGoogle予定はありませんでした`);
-            }
+            summaries.push('要望メモ保存');
+            replyParts.push(`改修要望を記録しました: ${fbTitle}`);
           }
         } else if (act.type === 'query') {
           if (act.target === 'today' || act.target === 'tomorrow') {
@@ -1823,8 +2001,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             if (evs.length > 0) {
               lines.push('■ 予定');
               for (const e of evs) {
-                const label = e.source === 'google' && !e.is_details_revealed ? 'Googleの予定' : e.title;
-                lines.push(`・${formatTimeRange(e.start_at, e.end_at, e.is_all_day)} ${label}`);
+                lines.push(`・${formatTimeRange(e.start_at, e.end_at, e.is_all_day)} ${e.title}`);
               }
             } else {
               lines.push('■ 予定: なし');
@@ -1843,8 +2020,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 .sort((a, b) => a.start_at.localeCompare(b.start_at));
               for (const e of evs) {
                 const md = `${Number(dKey.slice(5, 7))}/${Number(dKey.slice(8, 10))}`;
-                const label = e.source === 'google' && !e.is_details_revealed ? 'Googleの予定' : e.title;
-                lines.push(`・${md} ${formatTimeRange(e.start_at, e.end_at, e.is_all_day)} ${label}`);
+                lines.push(`・${md} ${formatTimeRange(e.start_at, e.end_at, e.is_all_day)} ${e.title}`);
                 count += 1;
               }
             }
@@ -2268,6 +2444,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     uploadLocalPhotos,
     deleteAlbumPhoto,
     setAlbumCover,
+    ensureSectionLoaded,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

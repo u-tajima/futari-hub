@@ -11,5 +11,15 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom'],
+          'vendor-supabase': ['@supabase/supabase-js'],
+          'vendor-liff': ['@line/liff'],
+          'vendor-icons': ['lucide-react'],
+        },
+      },
+    },
   },
 });

@@ -252,35 +252,34 @@ Deno.serve(async (req) => {
 
         if (existing) {
           const patch: Record<string, unknown> = {
+            title: rawTitle,
+            memo: rawMemo,
             start_at: parsed.startAt,
             end_at: parsed.endAt,
             is_all_day: parsed.isAllDay,
             google_raw_title: rawTitle,
             google_raw_memo: rawMemo,
+            is_details_revealed: true,
           };
-          if (existing.is_details_revealed) {
-            patch.title = rawTitle;
-            patch.memo = rawMemo;
-          }
           await adminClient.from('events').update(patch).eq('id', existing.id);
           updated += 1;
         } else {
           await adminClient.from('events').insert({
             household_id: appUser.household_id,
-            title: 'Googleの予定',
+            title: rawTitle,
             owner_type: 'me',
             created_by: appUser.id,
             start_at: parsed.startAt,
             end_at: parsed.endAt,
             is_all_day: parsed.isAllDay,
             recurrence_rule: 'none',
-            memo: null,
+            memo: rawMemo,
             source: 'google',
             google_event_id: item.id,
             google_calendar_id: calendarId,
             google_raw_title: rawTitle,
             google_raw_memo: rawMemo,
-            is_details_revealed: false,
+            is_details_revealed: true,
           });
           added += 1;
         }
