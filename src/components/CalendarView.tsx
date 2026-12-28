@@ -99,6 +99,13 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
   const weekDays = useMemo(() => getWeekGrid(selectedDate), [selectedDate]);
   const monthDays = useMemo(() => getMonthGrid(cursorYear, cursorMonth), [cursorYear, cursorMonth]);
 
+  const visibleMonthDays = useMemo(() => {
+    const lastRowAllOther = monthDays
+      .slice(35)
+      .every((d) => Number(d.slice(5, 7)) - 1 !== cursorMonth);
+    return lastRowAllOther ? monthDays.slice(0, 35) : monthDays;
+  }, [monthDays, cursorMonth]);
+
   const tasksWithDue = useMemo(
     () => tasks.filter((t) => t.due_date && !t.is_completed),
     [tasks],
@@ -124,22 +131,27 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
     return map;
   }, [weekDays, events, tasksWithDue]);
 
-  const monthMetaMap = useMemo(() => {
-    const map = new Map<string, { owners: Set<OwnerType>; hasTask: boolean; hasGoogle: boolean }>();
-    for (const day of monthDays) {
-      const owners = new Set<OwnerType>();
-      let hasGoogle = false;
-      for (const ev of events) {
-        if (doesEventOccurOnDate(ev, day)) {
-          if (isHiddenGoogleEvent(ev)) hasGoogle = true;
-          else owners.add(ev.owner_type);
-        }
-      }
-      const hasTask = tasksWithDue.some((t) => t.due_date === day);
-      map.set(day, { owners, hasTask, hasGoogle });
+  const monthScheduleMap = useMemo(() => {
+    const map = new Map<string, { events: CalendarEvent[]; tasks: typeof tasksWithDue }>();
+    for (const day of visibleMonthDays) {
+      const dayEvents = events
+        .filter((ev) => doesEventOccurOnDate(ev, day))
+        .sort((a, b) => a.start_at.localeCompare(b.start_at));
+      const dayTasks = tasksWithDue.filter((t) => t.due_date === day);
+      map.set(day, { events: dayEvents, tasks: dayTasks });
     }
     return map;
-  }, [monthDays, events, tasksWithDue]);
+  }, [visibleMonthDays, events, tasksWithDue]);
+
+  const albumCountByEvent = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const a of albums) {
+      if (a.linked_event_id) {
+        map.set(a.linked_event_id, (map.get(a.linked_event_id) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [albums]);
 
   const selectedDayEvents = useMemo(
     () =>
@@ -287,6 +299,62 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
     return { label: 'ふたり', color: 'bg-[#3B6EA5]' };
   };
 
+  const eventChipClass = (ev: CalendarEvent) => {
+    if (isHiddenGoogleEvent(ev)) {
+      return 'border border-dashed border-[#C7C7CC] bg-[#F2F2F7] text-[#636366]';
+    }
+    if (ev.owner_type === 'me') return 'bg-[#0F766E]/14 text-[#0A5952]';
+    if (ev.owner_type === 'partner') return 'bg-[#D97757]/16 text-[#A84A2C]';
+    return 'bg-[#3B6EA5]/15 text-[#275180]';
+  };
+
+  const renderDayChips = (
+    dayEvents: CalendarEvent[],
+    dayTasks: typeof tasksWithDue,
+    maxItems: number,
+  ) => {
+    const chips: { key: string; label: string; className: string }[] = [
+      ...dayEvents.map((ev) => ({
+        key: ev.id,
+        label: isHiddenGoogleEvent(ev) ? 'Google' : ev.title,
+        className: eventChipClass(ev),
+      })),
+      ...dayTasks.map((t) => ({
+        key: t.id,
+        label: t.title,
+        className: 'bg-[#FDF3DC] text-[#8C6818]',
+      })),
+    ];
+
+    if (chips.length === 0) return null;
+    const visible = chips.slice(0, maxItems);
+    const overflow = chips.length - visible.length;
+
+    return (
+      <div className="mt-1 flex w-full flex-col gap-[2px]">
+        {visible.map((chip) => (
+          <span
+            key={chip.key}
+            className={`block w-full truncate rounded-[4px] px-[3px] py-[1px] text-left text-[10px] leading-[1.3] font-medium ${chip.className}`}
+          >
+            {chip.label}
+          </span>
+        ))}
+        {overflow > 0 && (
+          <span className="text-center text-[9px] leading-tight font-medium text-[#8E8E93] tabular-nums">
+            +{overflow}
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  const handleSelectDate = (day: string) => {
+    setSelectedDate(day);
+    setCursorYear(Number(day.slice(0, 4)));
+    setCursorMonth(Number(day.slice(5, 7)) - 1);
+  };
+
   const periodHeading = useMemo(() => {
     if (viewMode === 'month') {
       return `${cursorYear}年${cursorMonth + 1}月`;
@@ -372,26 +440,29 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
         </div>
       </section>
 
-      {/* WEEK VIEW (Default: Event titles directly shown on each day row) */}
+      {/* WEEK VIEW (7-column grid with compact event headlines under each date) */}
       {viewMode === 'week' && (
-        <section className="divide-y divide-[#E5E5EA] border-b border-[#E5E5EA] bg-white">
-          {weekDays.map((day, idx) => {
-            const isToday = day === today;
-            const dayNum = Number(day.slice(8, 10));
-            const bundle = weekScheduleMap.get(day);
-            const dayEvents = bundle?.events ?? [];
-            const dayTasks = bundle?.tasks ?? [];
+        <section className="border-b border-[#E5E5EA] bg-white px-1.5 pt-2 pb-2.5">
+          <div className="grid grid-cols-7 divide-x divide-[#F2F2F7]">
+            {weekDays.map((day, idx) => {
+              const isSelected = day === selectedDate;
+              const isToday = day === today;
+              const dayNum = Number(day.slice(8, 10));
+              const bundle = weekScheduleMap.get(day);
+              const dayEvents = bundle?.events ?? [];
+              const dayTasks = bundle?.tasks ?? [];
 
-            return (
-              <div key={day} className="flex min-h-[70px] items-stretch">
-                {/* Left Date Column (tap to add event on this day) */}
+              return (
                 <button
+                  key={day}
                   type="button"
-                  onClick={() => openNewEvent(day)}
-                  className="flex w-[56px] shrink-0 flex-col items-center justify-start border-r border-[#F2F2F7] pt-3 pb-2 active:bg-[#F2F2F7]"
+                  onClick={() => handleSelectDate(day)}
+                  className={`flex min-h-[118px] min-w-0 flex-col items-center rounded-xl px-[2px] py-1.5 transition ${
+                    isSelected ? 'bg-[#0F766E]/[0.07]' : 'active:bg-[#F2F2F7]'
+                  }`}
                 >
                   <span
-                    className={`text-[11px] font-medium ${
+                    className={`text-[10px] font-medium ${
                       idx === 0
                         ? 'text-[#D9534F]'
                         : idx === 6
@@ -402,258 +473,207 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
                     {WEEKDAYS[idx]}
                   </span>
                   <span
-                    className={`mt-0.5 flex h-7 w-7 items-center justify-center rounded-full text-[15px] font-semibold tabular-nums ${
-                      isToday ? 'bg-[#0F766E] text-white' : 'text-[#1C1C1E]'
+                    className={`mt-0.5 flex h-6 w-6 items-center justify-center rounded-full text-[13px] tabular-nums transition ${
+                      isSelected
+                        ? 'bg-[#0F766E] font-semibold text-white'
+                        : isToday
+                          ? 'bg-[#0F766E]/12 font-semibold text-[#0F766E]'
+                          : 'font-medium text-[#1C1C1E]'
                     }`}
                   >
                     {dayNum}
                   </span>
+
+                  {renderDayChips(dayEvents, dayTasks, 5)}
                 </button>
-
-                {/* Right Events Column (Headlines directly on calendar) */}
-                <div className="min-w-0 flex-1 space-y-1.5 px-3 py-2.5">
-                  {dayEvents.length === 0 && dayTasks.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => openNewEvent(day)}
-                      className="flex h-full min-h-[44px] w-full items-center text-left text-[12px] text-[#C7C7CC]"
-                    >
-                      予定なし
-                    </button>
-                  ) : (
-                    <>
-                      {dayEvents.map((ev) => {
-                        const hidden = isHiddenGoogleEvent(ev);
-                        const st = ownerMeta(ev.owner_type);
-                        return (
-                          <div
-                            key={ev.id}
-                            className={`flex items-center gap-2 rounded-xl px-2.5 py-2 transition ${
-                              hidden
-                                ? 'border border-dashed border-[#D1D1D6] bg-[#F8F8FA]'
-                                : 'bg-[#F2F2F7]/85'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => openEditEvent(ev)}
-                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                            >
-                              {hidden ? (
-                                <Lock className="h-3.5 w-3.5 shrink-0 text-[#8E8E93]" />
-                              ) : (
-                                <span
-                                  className={`h-5 w-[3px] shrink-0 rounded-full ${st.color}`}
-                                />
-                              )}
-                              <div className="min-w-0 flex-1">
-                                <p
-                                  className={`truncate text-[14px] font-medium ${
-                                    hidden ? 'text-[#636366]' : 'text-[#1C1C1E]'
-                                  }`}
-                                >
-                                  {getDisplayTitle(ev)}
-                                </p>
-                              </div>
-                              <span className="shrink-0 text-[11px] tabular-nums text-[#8E8E93]">
-                                {formatTimeRange(ev.start_at, ev.end_at, ev.is_all_day)}
-                              </span>
-                            </button>
-
-                            {hidden && ev.created_by === currentUser.id && (
-                              <button
-                                type="button"
-                                onClick={() => revealGoogleEvent(ev.id)}
-                                className="shrink-0 rounded-lg bg-[#0F766E] px-2 py-1 text-[11px] font-semibold text-white active:scale-95"
-                              >
-                                反映
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-
-                      {dayTasks.map((task) => (
-                        <div
-                          key={task.id}
-                          className="flex items-center gap-2 rounded-xl bg-[#FDF8EE] px-2.5 py-1.5"
-                        >
-                          <span className="h-4 w-[3px] shrink-0 rounded-full bg-[#C68B2C]" />
-                          <p className="min-w-0 flex-1 truncate text-[13px] text-[#5C4818]">
-                            {task.title}
-                          </p>
-                          <span className="shrink-0 text-[11px] text-[#9A7A2C]">期限</span>
-                        </div>
-                      ))}
-                    </>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </section>
       )}
 
-      {/* MONTH VIEW (Optional switch) */}
+      {/* MONTH VIEW (7-column grid with compact 3-4 char event headlines under each date) */}
       {viewMode === 'month' && (
-        <>
-          <section className="border-b border-[#E5E5EA] bg-white px-3 pt-2 pb-3">
-            <div className="mb-1 grid grid-cols-7 text-center text-[11px] font-medium">
-              {WEEKDAYS.map((w, i) => (
-                <span
-                  key={w}
-                  className={
-                    i === 0 ? 'text-[#D9534F]' : i === 6 ? 'text-[#3B6EA5]' : 'text-[#8E8E93]'
-                  }
+        <section className="border-b border-[#E5E5EA] bg-white px-1.5 pt-2 pb-2">
+          <div className="mb-1 grid grid-cols-7 text-center text-[11px] font-medium">
+            {WEEKDAYS.map((w, i) => (
+              <span
+                key={w}
+                className={
+                  i === 0 ? 'text-[#D9534F]' : i === 6 ? 'text-[#3B6EA5]' : 'text-[#8E8E93]'
+                }
+              >
+                {w}
+              </span>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-7 border-t border-[#F2F2F7]">
+            {visibleMonthDays.map((day) => {
+              const isSelected = day === selectedDate;
+              const isToday = day === today;
+              const isCurrentMonth = Number(day.slice(5, 7)) - 1 === cursorMonth;
+              const bundle = monthScheduleMap.get(day);
+              const dayEvents = bundle?.events ?? [];
+              const dayTasks = bundle?.tasks ?? [];
+              const dayNum = Number(day.slice(8, 10));
+
+              return (
+                <button
+                  key={day}
+                  type="button"
+                  onClick={() => handleSelectDate(day)}
+                  className={`flex min-h-[76px] min-w-0 flex-col items-center border-b border-[#F2F2F7] px-[2px] py-1 transition ${
+                    isSelected ? 'rounded-lg bg-[#0F766E]/[0.07]' : 'active:bg-[#F2F2F7]'
+                  }`}
                 >
-                  {w}
-                </span>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-7 gap-y-0.5">
-              {monthDays.map((day) => {
-                const isSelected = day === selectedDate;
-                const isToday = day === today;
-                const isCurrentMonth = Number(day.slice(5, 7)) - 1 === cursorMonth;
-                const meta = monthMetaMap.get(day);
-                const dayNum = Number(day.slice(8, 10));
-
-                return (
-                  <button
-                    key={day}
-                    type="button"
-                    onClick={() => setSelectedDate(day)}
-                    className="flex flex-col items-center py-1"
+                  <span
+                    className={`flex h-6 w-6 items-center justify-center rounded-full text-[12px] tabular-nums transition ${
+                      isSelected
+                        ? 'bg-[#0F766E] font-semibold text-white'
+                        : isToday
+                          ? 'bg-[#0F766E]/12 font-semibold text-[#0F766E]'
+                          : isCurrentMonth
+                            ? 'font-medium text-[#1C1C1E]'
+                            : 'text-[#C7C7CC]'
+                    }`}
                   >
-                    <span
-                      className={`flex h-8 w-8 items-center justify-center rounded-full text-[14px] tabular-nums transition ${
-                        isSelected
-                          ? 'bg-[#0F766E] font-semibold text-white'
-                          : isToday
-                            ? 'bg-[#0F766E]/12 font-semibold text-[#0F766E]'
-                            : isCurrentMonth
-                              ? 'text-[#1C1C1E]'
-                              : 'text-[#C7C7CC]'
-                      }`}
-                    >
-                      {dayNum}
-                    </span>
-                    <div className="mt-0.5 flex h-1.5 items-center gap-0.5">
-                      {meta?.owners.has('me') && (
-                        <span className="h-1 w-1 rounded-full bg-[#0F766E]" />
-                      )}
-                      {meta?.owners.has('partner') && (
-                        <span className="h-1 w-1 rounded-full bg-[#D97757]" />
-                      )}
-                      {meta?.owners.has('both') && (
-                        <span className="h-1 w-1 rounded-full bg-[#3B6EA5]" />
-                      )}
-                      {meta?.hasGoogle && <span className="h-1 w-1 rounded-full bg-[#8E8E93]" />}
-                      {meta?.hasTask && <span className="h-1 w-1 rounded-full bg-[#C68B2C]" />}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
+                    {dayNum}
+                  </span>
 
-          <section className="px-4 pt-4">
-            <div className="mb-2 flex items-center justify-between px-1">
-              <h3 className="text-[13px] font-semibold text-[#8E8E93]">
-                {formatJapaneseDate(selectedDate)}
-              </h3>
+                  {renderDayChips(dayEvents, dayTasks, 3)}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* SELECTED DAY DETAIL PANEL (Shared by both Week & Month views) */}
+      <section className="px-4 pt-4">
+        <div className="mb-2 flex items-center justify-between px-1">
+          <div className="flex items-center gap-2">
+            <h3 className="text-[14px] font-semibold text-[#1C1C1E]">
+              {formatJapaneseDate(selectedDate)}
+            </h3>
+            {selectedDate !== today && (
               <button
                 type="button"
-                onClick={() => openNewEvent(selectedDate)}
-                className="text-[13px] font-medium text-[#0F766E]"
+                onClick={() => handleSelectDate(today)}
+                className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-[#0F766E] ring-1 ring-black/6"
               >
-                + 追加
+                今日へ
               </button>
-            </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => openNewEvent(selectedDate)}
+            className="text-[13px] font-medium text-[#0F766E]"
+          >
+            + 予定を追加
+          </button>
+        </div>
 
-            <div className="overflow-hidden rounded-2xl bg-white">
-              {selectedDayEvents.length === 0 && selectedDayTasks.length === 0 ? (
-                <p className="px-4 py-5 text-[14px] text-[#8E8E93]">予定はありません</p>
-              ) : (
-                <>
-                  {selectedDayEvents.map((ev, idx) => {
-                    const hidden = isHiddenGoogleEvent(ev);
-                    const st = ownerMeta(ev.owner_type);
-                    return (
-                      <div
-                        key={ev.id}
-                        className={`flex items-center gap-3 px-4 py-3 ${
-                          idx > 0 ? 'border-t border-[#E5E5EA]' : ''
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => openEditEvent(ev)}
-                          className="flex min-w-0 flex-1 items-start gap-3 text-left"
-                        >
-                          <span
-                            className={`mt-1 h-9 w-[3px] shrink-0 rounded-full ${
-                              hidden ? 'bg-[#C7C7CC]' : st.color
-                            }`}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-[15px] font-medium text-[#1C1C1E]">
-                              {getDisplayTitle(ev)}
-                            </p>
-                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px] text-[#8E8E93]">
-                              <span>{formatTimeRange(ev.start_at, ev.end_at, ev.is_all_day)}</span>
-                              <span>· {hidden ? '詳細非表示' : st.label}</span>
-                              {ev.recurrence_rule !== 'none' && (
-                                <span className="inline-flex items-center gap-0.5">
-                                  <Repeat className="h-3 w-3" />
-                                  {RECURRENCE_LABEL[ev.recurrence_rule]}
-                                </span>
-                              )}
-                            </div>
-                            {!hidden && ev.memo && (
-                              <p className="mt-1 text-[12px] text-[#636366]">
-                                <LinkifiedText text={ev.memo} />
-                              </p>
-                            )}
-                          </div>
-                        </button>
+        <div className="overflow-hidden rounded-2xl bg-white ring-1 ring-black/4">
+          {selectedDayEvents.length === 0 && selectedDayTasks.length === 0 ? (
+            <button
+              type="button"
+              onClick={() => openNewEvent(selectedDate)}
+              className="flex w-full items-center justify-between px-4 py-4 text-left text-[14px] text-[#8E8E93] active:bg-[#F2F2F7]"
+            >
+              <span>この日の予定はありません</span>
+              <span className="text-[12px] font-medium text-[#0F766E]">追加</span>
+            </button>
+          ) : (
+            <>
+              {selectedDayEvents.map((ev, idx) => {
+                const hidden = isHiddenGoogleEvent(ev);
+                const st = ownerMeta(ev.owner_type);
+                const linkedAlbumsCount = albumCountByEvent.get(ev.id) ?? 0;
 
-                        {hidden && ev.created_by === currentUser.id && (
-                          <button
-                            type="button"
-                            onClick={() => revealGoogleEvent(ev.id)}
-                            className="shrink-0 rounded-lg bg-[#0F766E] px-2.5 py-1.5 text-[12px] font-semibold text-white"
-                          >
-                            反映
-                          </button>
+                return (
+                  <div
+                    key={ev.id}
+                    className={`flex items-center gap-3 px-4 py-3 ${
+                      idx > 0 ? 'border-t border-[#E5E5EA]' : ''
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => openEditEvent(ev)}
+                      className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                    >
+                      {hidden ? (
+                        <Lock className="mt-1 h-4 w-4 shrink-0 text-[#8E8E93]" />
+                      ) : (
+                        <span
+                          className={`mt-1 h-9 w-[3px] shrink-0 rounded-full ${st.color}`}
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[15px] font-medium text-[#1C1C1E]">
+                          {getDisplayTitle(ev)}
+                        </p>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px] text-[#8E8E93]">
+                          <span className="tabular-nums">
+                            {formatTimeRange(ev.start_at, ev.end_at, ev.is_all_day)}
+                          </span>
+                          <span>· {hidden ? '詳細非表示' : st.label}</span>
+                          {ev.recurrence_rule !== 'none' && (
+                            <span className="inline-flex items-center gap-0.5">
+                              <Repeat className="h-3 w-3" />
+                              {RECURRENCE_LABEL[ev.recurrence_rule]}
+                            </span>
+                          )}
+                          {linkedAlbumsCount > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-[#0F766E]">
+                              <Images className="h-3 w-3" />
+                              アルバム
+                            </span>
+                          )}
+                        </div>
+                        {!hidden && ev.memo && (
+                          <p className="mt-1 text-[12px] text-[#636366]">
+                            <LinkifiedText text={ev.memo} />
+                          </p>
                         )}
                       </div>
-                    );
-                  })}
+                    </button>
 
-                  {selectedDayTasks.map((task, idx) => (
-                    <div
-                      key={task.id}
-                      className={`flex items-start gap-3 px-4 py-3 ${
-                        idx > 0 || selectedDayEvents.length > 0 ? 'border-t border-[#E5E5EA]' : ''
-                      }`}
-                    >
-                      <span className="mt-1 h-9 w-[3px] shrink-0 rounded-full bg-[#C68B2C]" />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[15px] font-medium text-[#1C1C1E]">{task.title}</p>
-                        <p className="mt-0.5 text-[12px] text-[#8E8E93]">
-                          {task.list_type === 'routine' ? '家事の期限' : '手続きの期限'}
-                        </p>
-                      </div>
-                    </div>
-                  ))}
-                </>
-              )}
-            </div>
-          </section>
-        </>
-      )}
+                    {hidden && ev.created_by === currentUser.id && (
+                      <button
+                        type="button"
+                        onClick={() => revealGoogleEvent(ev.id)}
+                        className="shrink-0 rounded-lg bg-[#0F766E] px-2.5 py-1.5 text-[12px] font-semibold text-white active:scale-95"
+                      >
+                        反映
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              {selectedDayTasks.map((task, idx) => (
+                <div
+                  key={task.id}
+                  className={`flex items-start gap-3 px-4 py-3 ${
+                    idx > 0 || selectedDayEvents.length > 0 ? 'border-t border-[#E5E5EA]' : ''
+                  }`}
+                >
+                  <span className="mt-1 h-9 w-[3px] shrink-0 rounded-full bg-[#C68B2C]" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[15px] font-medium text-[#1C1C1E]">{task.title}</p>
+                    <p className="mt-0.5 text-[12px] text-[#8E8E93]">
+                      {task.list_type === 'routine' ? '家事の期限' : '手続きの期限'}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      </section>
 
       {/* SHEET 1: Event Editor / Hidden Google Event Reveal */}
       <BottomSheet
