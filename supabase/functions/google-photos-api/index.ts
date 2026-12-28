@@ -272,16 +272,12 @@ Deno.serve(async (req) => {
           continue;
         }
 
-        const { data: pubData } = adminClient.storage
-          .from('album-photos')
-          .getPublicUrl(storagePath);
-        const photoUrl = pubData.publicUrl;
-
+        // 非公開バケット運用のため DB には storage_path を保存（クライアント側で世帯限定 Signed URL を発行）
         const { error: insErr } = await adminClient.from('album_photos').insert({
           household_id: appUser.household_id,
           album_id: album.id,
           storage_path: storagePath,
-          photo_url: photoUrl,
+          photo_url: storagePath,
           google_media_id: item.id,
           filename: item.mediaFile?.filename ?? null,
           mime_type: contentType,
@@ -291,7 +287,7 @@ Deno.serve(async (req) => {
 
         if (!insErr) {
           importedCount += 1;
-          if (!firstImportedUrl) firstImportedUrl = photoUrl;
+          if (!firstImportedUrl) firstImportedUrl = storagePath;
         }
       }
 

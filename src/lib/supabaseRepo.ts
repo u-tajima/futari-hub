@@ -218,6 +218,66 @@ export async function fetchAllTasksSection(householdId: string): Promise<TaskIte
   }));
 }
 
+export function extractAlbumStoragePath(
+  urlOrPath: string | null | undefined,
+  explicitPath?: string | null,
+): string | null {
+  if (explicitPath?.trim()) return explicitPath.trim();
+  const raw = (urlOrPath ?? '').trim();
+  if (!raw) return null;
+  if (raw.startsWith('data:')) return null;
+  const pubMatch = raw.match(/\/storage\/v1\/object\/(?:public|sign)\/album-photos\/([^?]+)/);
+  if (pubMatch?.[1]) return decodeURIComponent(pubMatch[1]);
+  if (!/^https?:\/\//i.test(raw)) return raw;
+  return null;
+}
+
+async function hydrateAlbumSignedUrls(
+  albums: Album[],
+  photos: AlbumPhoto[],
+): Promise<{ albums: Album[]; albumPhotos: AlbumPhoto[] }> {
+  if (!supabase || (albums.length === 0 && photos.length === 0)) {
+    return { albums, albumPhotos: photos };
+  }
+
+  const pathSet = new Set<string>();
+  for (const p of photos) {
+    const sp = extractAlbumStoragePath(p.photo_url, p.storage_path);
+    if (sp) pathSet.add(sp);
+  }
+  for (const a of albums) {
+    const sp = extractAlbumStoragePath(a.cover_photo_url);
+    if (sp) pathSet.add(sp);
+  }
+
+  if (pathSet.size === 0) return { albums, albumPhotos: photos };
+
+  const paths = [...pathSet];
+  const signedMap = new Map<string, string>();
+  try {
+    const { data } = await supabase.storage.from('album-photos').createSignedUrls(paths, 3600);
+    for (const item of data ?? []) {
+      if (item.path && item.signedUrl) signedMap.set(item.path, item.signedUrl);
+    }
+  } catch (err) {
+    console.error('[album signed urls]', err);
+  }
+
+  const hydratedPhotos = photos.map((p) => {
+    const sp = extractAlbumStoragePath(p.photo_url, p.storage_path);
+    const signed = sp ? signedMap.get(sp) : undefined;
+    return signed ? { ...p, storage_path: sp, photo_url: signed } : p;
+  });
+
+  const hydratedAlbums = albums.map((a) => {
+    const sp = extractAlbumStoragePath(a.cover_photo_url);
+    const signed = sp ? signedMap.get(sp) : undefined;
+    return signed ? { ...a, cover_photo_url: signed } : a;
+  });
+
+  return { albums: hydratedAlbums, albumPhotos: hydratedPhotos };
+}
+
 export async function fetchAlbumSection(householdId: string): Promise<{
   albums: Album[];
   albumPhotos: AlbumPhoto[];
@@ -238,10 +298,10 @@ export async function fetchAlbumSection(householdId: string): Promise<{
       .order('created_at', { ascending: false })
       .limit(200),
   ]);
-  return {
-    albums: (albumsRes.data ?? []) as Album[],
-    albumPhotos: (photosRes.data ?? []) as AlbumPhoto[],
-  };
+  return hydrateAlbumSignedUrls(
+    (albumsRes.data ?? []) as Album[],
+    (photosRes.data ?? []) as AlbumPhoto[],
+  );
 }
 
 export async function fetchChatSection(householdId: string): Promise<ChatMessage[]> {
@@ -322,6 +382,11 @@ export async function fetchRemoteSnapshot(householdId: string | null): Promise<R
       .order('created_at', { ascending: false }),
   ]);
 
+  const hydrated = await hydrateAlbumSignedUrls(
+    (albumsRes.data ?? []) as Album[],
+    (photosRes.data ?? []) as AlbumPhoto[],
+  );
+
   return {
     household: (hhRes.data as Household | null) ?? null,
     users: (usersRes.data ?? []).map((u) => normalizeUser(u as Record<string, unknown>)),
@@ -339,8 +404,8 @@ export async function fetchRemoteSnapshot(householdId: string | null): Promise<R
       subtasks: Array.isArray((t as TaskItem).subtasks) ? (t as TaskItem).subtasks : [],
     })),
     chatMessages: (chatRes.data ?? []) as ChatMessage[],
-    albums: (albumsRes.data ?? []) as Album[],
-    albumPhotos: (photosRes.data ?? []) as AlbumPhoto[],
+    albums: hydrated.albums,
+    albumPhotos: hydrated.albumPhotos,
   };
 }
 
@@ -625,6 +690,12 @@ export async function remoteUploadAlbumPhoto(
     .upload(storagePath, blob, { contentType: mimeType, upsert: false });
   if (error) throw new Error(error.message);
 
-  const { data } = supabase.storage.from('album-photos').getPublicUrl(storagePath);
-  return { storagePath, photoUrl: data.publicUrl, mimeType };
+  // 非公開バケットのため世帯メンバー向けの署名付きURL（1時間有効）を発行
+  const { data: signedData, error: signErr } = await supabase.storage
+    .from('album-photos')
+    .createSignedUrl(storagePath, 3600);
+  if (signErr || !signedData?.signedUrl) {
+    throw new Error(signErr?.message || '署名付きURLの発行に失敗しました');
+  }
+  return { storagePath, photoUrl: signedData.signedUrl, mimeType };
 }

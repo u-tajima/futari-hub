@@ -1,10 +1,6 @@
 // Supabase Edge Function: ingest-email-transaction
 // GASから転送されたカード/銀行の速報メールを受け取り、仮計上(provisional)として登録する。
-//
-// 必要な環境変数 (Supabase Secrets):
-// - SUPABASE_URL
-// - SUPABASE_SERVICE_ROLE_KEY
-// - GAS_WEBHOOK_SECRET
+// GAS_WEBHOOK_SECRET が未設定の場合は必ず拒否 (fail-closed)。
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 
@@ -25,15 +21,34 @@ interface EmailPayload {
   mail_message_id?: string;
 }
 
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
 
   try {
-    const expectedSecret = Deno.env.get('GAS_WEBHOOK_SECRET');
-    const providedSecret = req.headers.get('x-webhook-secret');
-    if (expectedSecret && providedSecret !== expectedSecret) {
+    const expectedSecret = (Deno.env.get('GAS_WEBHOOK_SECRET') ?? '').trim();
+    if (!expectedSecret) {
+      return new Response(
+        JSON.stringify({ error: 'GAS_WEBHOOK_SECRET is not configured' }),
+        {
+          status: 503,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        },
+      );
+    }
+
+    const providedSecret = (req.headers.get('x-webhook-secret') ?? '').trim();
+    if (!providedSecret || !constantTimeEqual(providedSecret, expectedSecret)) {
       return new Response(JSON.stringify({ error: 'Unauthorized webhook secret' }), {
         status: 401,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },

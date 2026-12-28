@@ -17,6 +17,7 @@ import { calculateSettlement } from '../lib/settlement';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   authenticateWithLineIdToken,
+  extractAlbumStoragePath,
   fetchAlbumSection,
   fetchAllTasksSection,
   fetchChatSection,
@@ -2265,6 +2266,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const targetAlbum = state.albums.find((a) => a.id === albumId);
       let addedCount = 0;
       let firstPhotoUrl: string | null = null;
+      let firstStoragePath: string | null = null;
       const createdPhotos: AlbumPhoto[] = [];
 
       for (const file of files.slice(0, 15)) {
@@ -2303,9 +2305,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
           };
           createdPhotos.push(photo);
           if (isRemoteActive && supabase) {
-            runDb(supabase.from('album_photos').insert(photo), 'album_photos.insert');
+            // 非公開バケットのため DB には失効しない storage_path を保存
+            runDb(
+              supabase.from('album_photos').insert({
+                ...photo,
+                photo_url: storagePath ?? photoUrl,
+              }),
+              'album_photos.insert',
+            );
           }
-          if (!firstPhotoUrl) firstPhotoUrl = photoUrl;
+          if (!firstPhotoUrl) {
+            firstPhotoUrl = photoUrl;
+            firstStoragePath = storagePath;
+          }
           addedCount += 1;
         } catch (err) {
           console.error('[uploadLocalPhotos]', err);
@@ -2327,7 +2339,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           runDb(
             supabase
               .from('albums')
-              .update({ cover_photo_url: firstPhotoUrl, updated_at: new Date().toISOString() })
+              .update({
+                cover_photo_url: firstStoragePath ?? firstPhotoUrl,
+                updated_at: new Date().toISOString(),
+              })
               .eq('id', albumId),
             'albums.cover',
           );
@@ -2361,6 +2376,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setAlbumCover = useCallback(
     (albumId: string, photoUrl: string) => {
       const nowIso = new Date().toISOString();
+      const matchedPhoto = state.albumPhotos.find(
+        (p) => p.album_id === albumId && p.photo_url === photoUrl,
+      );
+      const dbCoverValue =
+        extractAlbumStoragePath(photoUrl, matchedPhoto?.storage_path) ?? photoUrl;
+
       setState((prev) => ({
         ...prev,
         albums: prev.albums.map((a) =>
@@ -2371,14 +2392,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         runDb(
           supabase
             .from('albums')
-            .update({ cover_photo_url: photoUrl, updated_at: nowIso })
+            .update({ cover_photo_url: dbCoverValue, updated_at: nowIso })
             .eq('id', albumId),
           'albums.setCover',
         );
       }
       showToast('カバー写真を設定しました');
     },
-    [isRemoteActive, showToast],
+    [isRemoteActive, showToast, state.albumPhotos],
   );
 
   const value: AppContextValue = {
