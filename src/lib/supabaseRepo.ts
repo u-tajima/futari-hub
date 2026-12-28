@@ -670,6 +670,114 @@ async function compressImageFile(file: File, maxDimension = 1400): Promise<Blob>
   }
 }
 
+export interface McpTokenSummary {
+  id: string;
+  label: string;
+  token_prefix: string;
+  last_used_at: string | null;
+  created_at: string;
+}
+
+export interface HouseholdCommandResponse {
+  ok: boolean;
+  matched: boolean;
+  usedAi?: boolean;
+  model?: string;
+  replyText?: string | null;
+  actionSummary?: string | null;
+  mutatedSections?: Array<'home' | 'calendar' | 'finance' | 'tasks' | 'album' | 'chat'>;
+  error?: string;
+}
+
+export function getMcpEndpointUrl(): string {
+  const base =
+    (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.replace(/\/+$/, '') ||
+    'https://xnefpgjlkktztdjnwxiq.supabase.co';
+  return `${base}/functions/v1/futari-mcp`;
+}
+
+export async function remoteExecuteHouseholdCommand(
+  text: string,
+): Promise<HouseholdCommandResponse> {
+  if (!supabase) return { ok: false, matched: false, error: 'Supabase not configured' };
+  try {
+    const { data, error } = await supabase.functions.invoke('household-command', {
+      body: { text },
+    });
+    if (error || !data) {
+      return { ok: false, matched: false, error: error?.message || 'Command failed' };
+    }
+    return data as HouseholdCommandResponse;
+  } catch (err) {
+    return {
+      ok: false,
+      matched: false,
+      error: err instanceof Error ? err.message : 'Unknown error',
+    };
+  }
+}
+
+async function sha256HexClient(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function fetchMcpTokens(userId: string): Promise<McpTokenSummary[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('mcp_tokens')
+    .select('id, label, token_prefix, last_used_at, created_at')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false });
+  if (error) {
+    console.error('[fetchMcpTokens]', error.message);
+    return [];
+  }
+  return (data ?? []) as McpTokenSummary[];
+}
+
+export async function createMcpToken(
+  householdId: string,
+  userId: string,
+  label: string,
+): Promise<{ record: McpTokenSummary; rawToken: string }> {
+  if (!supabase) throw new Error('Supabase not configured');
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const rawToken = `fhm_${hex}`;
+  const tokenHash = await sha256HexClient(rawToken);
+  const tokenPrefix = `${rawToken.slice(0, 12)}...`;
+  const cleanLabel = label.trim() || 'Gemini アプリ';
+
+  const { data, error } = await supabase
+    .from('mcp_tokens')
+    .insert({
+      household_id: householdId,
+      user_id: userId,
+      label: cleanLabel,
+      token_hash: tokenHash,
+      token_prefix: tokenPrefix,
+    })
+    .select('id, label, token_prefix, last_used_at, created_at')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || '接続トークンの発行に失敗しました');
+  }
+  return { record: data as McpTokenSummary, rawToken };
+}
+
+export async function revokeMcpToken(tokenId: string): Promise<void> {
+  if (!supabase) throw new Error('Supabase not configured');
+  const { error } = await supabase.from('mcp_tokens').delete().eq('id', tokenId);
+  if (error) throw new Error(error.message);
+}
+
 export async function remoteUploadAlbumPhoto(
   householdId: string,
   albumId: string,

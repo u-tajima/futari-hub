@@ -24,8 +24,8 @@ import {
   fetchFinanceSection,
   fetchHomeSnapshot,
   fetchRemoteSnapshot,
-  remoteAiParseCommand,
   remoteCreateHousehold,
+  remoteExecuteHouseholdCommand,
   remoteGoogleCalendarCreate,
   remoteGoogleCalendarDelete,
   remoteGoogleCalendarDisconnect,
@@ -35,7 +35,6 @@ import {
   remoteGooglePhotosImportSession,
   remoteJoinHousehold,
   remoteStartGoogleOAuth,
-  remoteSubmitFeedback,
   remoteSyncGoogleCalendar,
   remoteUploadAlbumPhoto,
   tryReuseExistingSession,
@@ -1580,6 +1579,55 @@ export function AppProvider({ children }: { children: ReactNode }) {
         source: 'app',
       });
 
+      // 本番モード: 疎結合なサーバー共通ドメイン層 (household-command) に一元委譲
+      if (isRemoteActive && supabase) {
+        const hhId = state.household.id;
+        const res = await remoteExecuteHouseholdCommand(text);
+        if (res.ok && res.matched && res.replyText) {
+          appendChatMessage({
+            sender_user_id: null,
+            sender_name: res.usedAi ? 'Futari Bot (AI)' : 'Futari Bot',
+            sender_type: 'bot',
+            body: res.replyText,
+            action_summary: res.actionSummary ?? null,
+            source: 'app',
+          });
+          const sections = new Set(res.mutatedSections ?? []);
+          if (sections.has('home') || sections.has('calendar')) {
+            void reloadHomeOnly(hhId);
+          }
+          if (sections.has('finance') && loadedSectionsRef.current.has('finance')) {
+            void fetchFinanceSection(hhId).then((d) =>
+              setState((prev) => ({ ...prev, transactions: d.transactions, settlements: d.settlements })),
+            );
+          }
+          if (sections.has('tasks') && loadedSectionsRef.current.has('tasks')) {
+            void fetchAllTasksSection(hhId).then((allTasks) =>
+              setState((prev) => ({ ...prev, tasks: allTasks })),
+            );
+          }
+          return;
+        }
+        if (alsoNotifyLine) {
+          try {
+            const fnName =
+              (import.meta.env.VITE_LINE_NOTIFY_FUNCTION as string | undefined) || 'line-notify';
+            await supabase.functions.invoke(fnName, {
+              body: {
+                mode: 'manual',
+                householdId: hhId,
+                targetLineUserId: partner?.line_user_id,
+                message: `${currentUser.display_name}: ${text}`,
+              },
+            });
+          } catch (err) {
+            console.warn('LINE forward failed:', err);
+          }
+        }
+        return;
+      }
+
+      // 以下はプレビュー（デモモード）専用のローカル実行フォールバック
       // 1. ヘルプ
       if (/^(ヘルプ|help|\?|？|使い方|コマンド)$/i.test(text)) {
         appendChatMessage({
@@ -1699,15 +1747,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // 3. 正規表現に一致しない自由文は最安AI (gemini-3.5-flash-lite) でJSON変換
-      let usedAi = false;
-      if (actions.length === 0 && isRemoteActive) {
-        const aiActions = await remoteAiParseCommand(text, currentUser.party_role);
-        if (aiActions.length > 0) {
-          actions = aiActions;
-          usedAi = true;
-        }
-      }
+      // 3. デモモードでは正規表現のみローカル実行
+      const usedAi = false;
 
       // 4. 抽出されたアクションを順番に実行
       const replyParts: string[] = [];
@@ -1976,20 +2017,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
         } else if (act.type === 'feedback' && (act.title?.trim() || act.body?.trim())) {
           const fbTitle = (act.title?.trim() || text).slice(0, 120);
-          const fbBody = (act.body?.trim() || text).trim();
-          const res = await remoteSubmitFeedback({
-            title: fbTitle,
-            body: fbBody,
-            category: act.feedback_category ?? 'feature',
-            rawText: text,
-          });
-          if (res.ok && res.issueNumber) {
-            summaries.push(`要望登録 (#${res.issueNumber})`);
-            replyParts.push(`改修要望を GitHub Issue #${res.issueNumber} に登録しました: ${fbTitle}`);
-          } else {
-            summaries.push('要望メモ保存');
-            replyParts.push(`改修要望を記録しました: ${fbTitle}`);
-          }
+          summaries.push('要望メモ保存');
+          replyParts.push(`改修要望を記録しました: ${fbTitle}`);
         } else if (act.type === 'query') {
           if (act.target === 'today' || act.target === 'tomorrow') {
             const dKey = act.target === 'tomorrow' ? addDays(today, 1) : today;
@@ -2129,8 +2158,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       isRemoteActive,
       partner?.line_user_id,
       recordSharedBalance,
-      revealAllGoogleEvents,
-      revealGoogleEvent,
+      reloadHomeOnly,
       state.dailyStatuses,
       state.events,
       state.household,

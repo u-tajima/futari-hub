@@ -1,6 +1,13 @@
-import { useState } from 'react';
-import { ChevronRight, Copy, Send, Share2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, ChevronRight, Copy, KeyRound, Plus, Send, Share2, Trash2 } from 'lucide-react';
 import { shareInviteViaLine } from '../lib/liff';
+import {
+  createMcpToken,
+  fetchMcpTokens,
+  getMcpEndpointUrl,
+  revokeMcpToken,
+  type McpTokenSummary,
+} from '../lib/supabaseRepo';
 import { useApp } from '../store/AppContext';
 import { BottomSheet } from './BottomSheet';
 
@@ -21,6 +28,68 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
   } = useApp();
 
   const [manualMessage, setManualMessage] = useState('');
+  const [mcpTokens, setMcpTokens] = useState<McpTokenSummary[]>([]);
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [issuingToken, setIssuingToken] = useState(false);
+  const [newRawToken, setNewRawToken] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'url' | 'token' | null>(null);
+
+  const mcpUrl = getMcpEndpointUrl();
+
+  useEffect(() => {
+    if (!open || isDemoMode || !currentUser?.id) return;
+    let cancelled = false;
+    setMcpLoading(true);
+    void fetchMcpTokens(currentUser.id).then((list) => {
+      if (!cancelled) {
+        setMcpTokens(list);
+        setMcpLoading(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isDemoMode, currentUser?.id]);
+
+  const handleCopyText = async (value: string, key: 'url' | 'token', msg: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1800);
+      showToast(msg);
+    } catch {
+      showToast(msg);
+    }
+  };
+
+  const handleIssueMcpToken = async () => {
+    if (!household?.id || !currentUser?.id || issuingToken) return;
+    setIssuingToken(true);
+    try {
+      const { record, rawToken } = await createMcpToken(
+        household.id,
+        currentUser.id,
+        `Gemini (${new Date().toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric' })})`,
+      );
+      setMcpTokens((prev) => [record, ...prev]);
+      setNewRawToken(rawToken);
+      showToast('MCP 接続トークンを発行しました');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'トークン発行に失敗しました');
+    } finally {
+      setIssuingToken(false);
+    }
+  };
+
+  const handleRevokeMcpToken = async (id: string) => {
+    try {
+      await revokeMcpToken(id);
+      setMcpTokens((prev) => prev.filter((t) => t.id !== id));
+      showToast('トークンを失効しました');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'トークン削除に失敗しました');
+    }
+  };
 
   const handleCopyCode = async () => {
     if (!household?.invite_code) return;
@@ -128,6 +197,115 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
                 </button>
               ))}
             </div>
+          </div>
+        </section>
+
+        {/* Gemini App (MCP) Integration */}
+        <section>
+          <p className="mb-1.5 px-1 text-[12px] font-semibold text-[#8E8E93]">
+            Gemini アプリ（MCP）連携
+          </p>
+          <div className="overflow-hidden rounded-2xl bg-white">
+            <button
+              type="button"
+              onClick={() => handleCopyText(mcpUrl, 'url', 'MCP サーバーURLをコピーしました')}
+              className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left active:bg-[#F2F2F7]"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="text-[12px] text-[#8E8E93]">MCP サーバーURL</p>
+                <p className="truncate font-mono text-[12px] text-[#1C1C1E]">{mcpUrl}</p>
+              </div>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#F2F2F7] px-2.5 py-1.5 text-[12px] font-medium text-[#0F766E]">
+                {copiedKey === 'url' ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                コピー
+              </span>
+            </button>
+
+            {!isDemoMode ? (
+              <div className="border-t border-[#E5E5EA] px-4 py-3">
+                <button
+                  type="button"
+                  disabled={issuingToken}
+                  onClick={handleIssueMcpToken}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] py-2.5 text-[14px] font-semibold text-white active:opacity-85 disabled:opacity-50"
+                >
+                  <Plus className="h-4 w-4" />
+                  {issuingToken ? '発行中...' : '接続トークンを発行'}
+                </button>
+
+                {newRawToken && (
+                  <div className="mt-3 rounded-xl border border-[#0F766E]/25 bg-[#F0FDFA] p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-[#0F766E]">
+                        <KeyRound className="h-3.5 w-3.5" />
+                        発行済みトークン（1回限り表示）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText(newRawToken, 'token', '接続トークンをコピーしました')
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[12px] font-semibold text-[#0F766E] shadow-2xs"
+                      >
+                        {copiedKey === 'token' ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        コピー
+                      </button>
+                    </div>
+                    <p className="mt-1.5 break-all rounded-lg bg-white px-2.5 py-2 font-mono text-[12px] text-[#1C1C1E]">
+                      {newRawToken}
+                    </p>
+                  </div>
+                )}
+
+                {mcpLoading ? (
+                  <p className="mt-3 text-[12px] text-[#8E8E93]">トークン一覧を読み込み中...</p>
+                ) : mcpTokens.length > 0 ? (
+                  <ul className="mt-3 divide-y divide-[#E5E5EA] border-t border-[#E5E5EA]">
+                    {mcpTokens.map((tk) => (
+                      <li
+                        key={tk.id}
+                        className="flex items-center justify-between gap-2 py-2.5 text-[13px]"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-[#1C1C1E]">{tk.label}</p>
+                          <p className="font-mono text-[11px] text-[#8E8E93]">
+                            {tk.token_prefix} ・{' '}
+                            {tk.last_used_at
+                              ? `最終利用 ${new Date(tk.last_used_at).toLocaleDateString('ja-JP')}`
+                              : '未使用'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRevokeMcpToken(tk.id)}
+                          aria-label={`${tk.label}を失効`}
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#8E8E93] active:bg-[#FEE2E2] active:text-[#D9534F]"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+
+                <p className="mt-3 text-[11px] leading-relaxed text-[#8E8E93]">
+                  gemini.google.com の「設定 → 連携アプリ → カスタムアプリ（MCP）」に URL
+                  を登録し、認証時に発行トークンを入力すると Gemini から家計・予定・タスクを操作できます。
+                </p>
+              </div>
+            ) : (
+              <p className="border-t border-[#E5E5EA] px-4 py-3 text-[12px] text-[#8E8E93]">
+                接続トークンの発行は LINE ログイン後の本番環境で利用できます。
+              </p>
+            )}
           </div>
         </section>
 
