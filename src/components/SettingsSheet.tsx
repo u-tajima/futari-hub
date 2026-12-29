@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronRight, Copy, KeyRound, Plus, Send, Share2, Trash2 } from 'lucide-react';
+import {
+  Check,
+  ChevronRight,
+  CircleHelp,
+  Copy,
+  KeyRound,
+  Plus,
+  Send,
+  Share2,
+  Trash2,
+} from 'lucide-react';
 import { shareInviteViaLine } from '../lib/liff';
 import {
   createMcpToken,
@@ -10,6 +20,7 @@ import {
 } from '../lib/supabaseRepo';
 import { useApp } from '../store/AppContext';
 import { BottomSheet } from './BottomSheet';
+import { HelpDialog, type HelpTopic } from './HelpDialog';
 
 export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const {
@@ -33,6 +44,13 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
   const [issuingToken, setIssuingToken] = useState(false);
   const [newRawToken, setNewRawToken] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'url' | 'token' | null>(null);
+  const [helpTopic, setHelpTopic] = useState<HelpTopic | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+
+  const openHelp = (topic: HelpTopic | null = null) => {
+    setHelpTopic(topic);
+    setHelpOpen(true);
+  };
 
   const mcpUrl = getMcpEndpointUrl();
 
@@ -119,6 +137,7 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
   };
 
   return (
+    <>
     <BottomSheet
       open={open}
       onClose={onClose}
@@ -129,6 +148,16 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
           : inLineClient
             ? 'LINEミニアプリ接続中'
             : 'Supabase リアルタイム同期中'
+      }
+      headerAction={
+        <button
+          type="button"
+          onClick={() => openHelp(null)}
+          aria-label="連携手順・ヘルプを開く"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#8E8E93] transition hover:text-[#3C3C43] active:scale-95 active:bg-black/6"
+        >
+          <CircleHelp className="h-[17px] w-[17px]" />
+        </button>
       }
     >
       <div className="space-y-5">
@@ -202,9 +231,19 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
 
         {/* Gemini App (MCP) Integration */}
         <section>
-          <p className="mb-1.5 px-1 text-[12px] font-semibold text-[#8E8E93]">
-            Gemini アプリ（MCP）連携
-          </p>
+          <div className="mb-1.5 flex items-center justify-between px-1">
+            <p className="text-[12px] font-semibold text-[#8E8E93]">
+              Gemini アプリ（MCP）連携
+            </p>
+            <button
+              type="button"
+              onClick={() => openHelp('mcp')}
+              aria-label="Gemini連携手順を表示"
+              className="flex h-6 w-6 items-center justify-center rounded-full text-[#AEAEB2] transition active:bg-black/6 active:text-[#3C3C43]"
+            >
+              <CircleHelp className="h-3.5 w-3.5" />
+            </button>
+          </div>
           <div className="overflow-hidden rounded-2xl bg-white">
             <button
               type="button"
@@ -295,11 +334,6 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
                     ))}
                   </ul>
                 ) : null}
-
-                <p className="mt-3 text-[11px] leading-relaxed text-[#8E8E93]">
-                  gemini.google.com の「設定 → 連携アプリ → カスタムアプリ（MCP）」に URL
-                  を登録し、認証時に発行トークンを入力すると Gemini から家計・予定・タスクを操作できます。
-                </p>
               </div>
             ) : (
               <p className="border-t border-[#E5E5EA] px-4 py-3 text-[12px] text-[#8E8E93]">
@@ -386,5 +420,12 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
         )}
       </div>
     </BottomSheet>
+    <HelpDialog
+      open={helpOpen}
+      initialTopic={helpTopic}
+      onClose={() => setHelpOpen(false)}
+      onCopied={showToast}
+    />
+    </>
   );
 }

@@ -6,11 +6,20 @@ interface BottomSheetProps {
   onClose: () => void;
   title: string;
   subtitle?: string;
+  headerAction?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
 }
 
-export function BottomSheet({ open, onClose, title, subtitle, children, footer }: BottomSheetProps) {
+export function BottomSheet({
+  open,
+  onClose,
+  title,
+  subtitle,
+  headerAction,
+  children,
+  footer,
+}: BottomSheetProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -85,14 +94,17 @@ export function BottomSheet({ open, onClose, title, subtitle, children, footer }
             </h1>
             {subtitle && <p className="mt-0.5 text-[12px] text-[#8E8E93]">{subtitle}</p>}
           </div>
-          <button
-            type="button"
-            onClick={() => dialogRef.current?.close()}
-            aria-label="閉じる"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black/8 text-[#3C3C43] transition active:scale-95"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {headerAction}
+            <button
+              type="button"
+              onClick={() => dialogRef.current?.close()}
+              aria-label="閉じる"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black/8 text-[#3C3C43] transition active:scale-95"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">{children}</div>
