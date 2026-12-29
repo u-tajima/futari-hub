@@ -690,10 +690,10 @@ export interface HouseholdCommandResponse {
 }
 
 export function getMcpEndpointUrl(): string {
-  const base =
-    (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.replace(/\/+$/, '') ||
-    'https://xnefpgjlkktztdjnwxiq.supabase.co';
-  return `${base}/functions/v1/futari-mcp`;
+  return (
+    (import.meta.env.VITE_MCP_ENDPOINT_URL as string | undefined)?.replace(/\/+$/, '') ||
+    'https://futari-mcp.u-tajima.workers.dev'
+  );
 }
 
 export async function remoteExecuteHouseholdCommand(
