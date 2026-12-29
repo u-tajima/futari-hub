@@ -59,6 +59,15 @@ export default {
       resHeaders.delete('content-encoding');
       resHeaders.delete('set-cookie');
 
+      // Supabase Edge Functions ゲートウェイが HTML を text/plain + sandbox に書き換える仕様を補正
+      if (incomingUrl.pathname === '/authorize' && upstreamRes.status === 200) {
+        resHeaders.set('content-type', 'text/html; charset=utf-8');
+        resHeaders.set(
+          'content-security-policy',
+          "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+        );
+      }
+
       return new Response(upstreamRes.body, {
         status: upstreamRes.status,
         statusText: upstreamRes.statusText,
