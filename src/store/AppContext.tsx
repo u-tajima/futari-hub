@@ -11,7 +11,14 @@ import {
 import { createInitialSeed, type PersistedState } from '../data/seed';
 import { addDays, doesEventOccurOnDate, formatCurrency, formatTimeRange, getTodayKey } from '../lib/date';
 import type { ParsedGoogleEvent } from '../lib/icsParser';
-import { initLiffSession, isLiffConfigured, openExternalLink, type LiffSession } from '../lib/liff';
+import {
+  initLiffSession,
+  isLiffConfigured,
+  isStandaloneWebApp,
+  openExternalLink,
+  triggerLineLogin,
+  type LiffSession,
+} from '../lib/liff';
 import type { ReconcilePreviewItem } from '../lib/csvReconcile';
 import { calculateSettlement } from '../lib/settlement';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -68,6 +75,8 @@ export type LazySection = 'finance' | 'tasks' | 'album' | 'chat';
 
 interface AppContextValue {
   ready: boolean;
+  needsManualLogin: boolean;
+  loginWithLine: () => void;
   isDemoMode: boolean;
   inLineClient: boolean;
   liffSession: LiffSession | null;
@@ -272,6 +281,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const initialRemoteCache = useMemo(() => loadRemoteCache(), []);
   const [state, setState] = useState<PersistedState>(() => initialRemoteCache ?? loadState());
   const [ready, setReady] = useState<boolean>(() => Boolean(initialRemoteCache));
+  const [needsManualLogin, setNeedsManualLogin] = useState<boolean>(false);
   const [isRemoteActive, setIsRemoteActive] = useState<boolean>(() => Boolean(initialRemoteCache));
   const [liffSession, setLiffSession] = useState<LiffSession | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -398,42 +408,76 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [isRemoteActive, state.household?.id],
   );
 
+  const loginWithLine = useCallback(() => {
+    void triggerLineLogin();
+  }, []);
+
   // Fast Bootstrap: Reuse (and auto-refresh) existing Supabase session first so external browsers
-  // do not repeatedly redirect to LINE Login when LIFF's short-lived token expires.
+  // and iOS Home Screen Web Apps never get falsely kicked back to LINE Login on cold-start hiccups.
   useEffect(() => {
     let active = true;
+    let retryTimer: number | null = null;
+
+    async function applyAuthenticatedUser(user: AppUser) {
+      if (!active) return;
+      setNeedsManualLogin(false);
+      setIsRemoteActive(true);
+      if (user.household_id) {
+        await reloadHomeOnly(user.household_id, user);
+      } else {
+        setState((prev) => ({
+          ...prev,
+          household: null,
+          users: [user],
+          currentUserId: user.id,
+        }));
+      }
+      if (active) setReady(true);
+    }
 
     async function bootstrap() {
       let reusedUser: AppUser | null = null;
+      let hasExistingSupabaseSession = false;
+
       if (isSupabaseConfigured && isLiffConfigured) {
-        reusedUser = await tryReuseExistingSession();
-        if (active && reusedUser) {
+        const reuse = await tryReuseExistingSession();
+        if (!active) return;
+
+        if (reuse.status === 'ok') {
+          reusedUser = reuse.user;
+          hasExistingSupabaseSession = true;
+          await applyAuthenticatedUser(reuse.user);
+        } else if (reuse.status === 'transient_error') {
+          // Local Supabase session still exists; iOS cold-start network briefly failed.
+          // Keep current cached view active and silently retry without redirecting to LINE Login.
+          hasExistingSupabaseSession = true;
           setIsRemoteActive(true);
-          if (reusedUser.household_id) {
-            await reloadHomeOnly(reusedUser.household_id, reusedUser);
-          } else {
-            setState((prev) => ({
-              ...prev,
-              household: null,
-              users: [reusedUser!],
-              currentUserId: reusedUser!.id,
-            }));
-          }
-          if (active) setReady(true);
+          setNeedsManualLogin(false);
+          setReady(true);
+
+          retryTimer = window.setTimeout(() => {
+            void tryReuseExistingSession().then((retry) => {
+              if (active && retry.status === 'ok') {
+                void applyAuthenticatedUser(retry.user);
+              }
+            });
+          }, 1500);
         }
       }
 
-      const session = await initLiffSession({ autoLoginExternal: !reusedUser });
+      // Initialize LIFF without forcing an external browser redirect first so we can check
+      // in-client sessions and OAuth callback tokens cleanly without trapping the UI in a spinner.
+      const session = await initLiffSession({ autoLoginExternal: false });
       if (!active) return;
       setLiffSession(session);
 
       if (isSupabaseConfigured && isLiffConfigured && session.idToken && session.userId) {
-        // Only call line-auth Edge Function if no valid reused session or different LINE user
         const needsLineAuth = !reusedUser || reusedUser.line_user_id !== session.userId;
         if (needsLineAuth) {
           try {
             const appUser = await authenticateWithLineIdToken(session.idToken);
             if (!active) return;
+            setNeedsManualLogin(false);
             setIsRemoteActive(true);
             loadedSectionsRef.current.clear();
 
@@ -455,11 +499,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 albumPhotos: [],
               }));
             }
+            if (active) setReady(true);
+            return;
           } catch (err) {
             console.error('LINE -> Supabase auth failed, falling back to demo mode:', err);
-            if (!reusedUser) showToast('デモモードで起動しました');
+            if (!hasExistingSupabaseSession) showToast('デモモードで起動しました');
           }
         }
+      } else if (
+        isSupabaseConfigured &&
+        isLiffConfigured &&
+        !hasExistingSupabaseSession &&
+        !session.isMock &&
+        !session.inLineClient
+      ) {
+        // Truly unauthenticated in external browser / standalone web app.
+        // Show an explicit login screen (so cancelling LINE Login never freezes on a spinner).
+        setNeedsManualLogin(true);
+        setReady(true);
+        // In regular browser tabs (non-standalone), also auto-start LINE Login once per tab session.
+        if (!isStandaloneWebApp()) {
+          const autoAttemptKey = 'futari_auto_line_login_attempted';
+          if (!sessionStorage.getItem(autoAttemptKey)) {
+            sessionStorage.setItem(autoAttemptKey, '1');
+            void triggerLineLogin();
+          }
+        }
+        return;
       }
 
       if (active) setReady(true);
@@ -468,6 +534,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void bootstrap();
     return () => {
       active = false;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
     };
   }, [reloadHomeOnly, showToast]);
 
@@ -2430,6 +2497,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const value: AppContextValue = {
     ready,
+    needsManualLogin,
+    loginWithLine,
     isDemoMode: !isRemoteActive,
     inLineClient: liffSession?.inLineClient ?? false,
     liffSession,

@@ -59,8 +59,16 @@ function ViewFallback() {
 }
 
 function AppShell() {
-  const { ready, household, currentUser, inLineClient, toastMessage, ensureSectionLoaded } =
-    useApp();
+  const {
+    ready,
+    needsManualLogin,
+    loginWithLine,
+    household,
+    currentUser,
+    inLineClient,
+    toastMessage,
+    ensureSectionLoaded,
+  } = useApp();
   const [activeTab, setActiveTab] = useState<TabId>('home');
   const [selectedAlbumId, setSelectedAlbumId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -87,6 +95,35 @@ function AppShell() {
     return (
       <div className="mx-auto flex h-dvh w-full max-w-[480px] items-center justify-center bg-[#F2F2F7]">
         <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#0F766E] border-t-transparent" />
+      </div>
+    );
+  }
+
+  if (needsManualLogin) {
+    return (
+      <div
+        className="mx-auto flex h-dvh w-full max-w-[480px] flex-col items-center justify-center bg-[#F2F2F7] px-6"
+        style={{
+          paddingTop: 'env(safe-area-inset-top)',
+          paddingBottom: 'env(safe-area-inset-bottom)',
+        }}
+      >
+        <div className="w-full max-w-[340px] rounded-3xl bg-white p-7 text-center shadow-[0_8px_28px_rgba(0,0,0,0.06)]">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#0F766E]/10 text-[#0F766E]">
+            <Home className="h-7 w-7" />
+          </div>
+          <h1 className="text-[20px] font-bold tracking-tight text-[#1C1C1E]">Futari Hub</h1>
+          <p className="mt-2 text-[13px] leading-relaxed text-[#636366]">
+            続けるには LINE アカウントでログインしてください。
+          </p>
+          <button
+            type="button"
+            onClick={loginWithLine}
+            className="mt-6 flex w-full items-center justify-center rounded-2xl bg-[#06C755] py-3.5 text-[15px] font-semibold text-white active:opacity-85"
+          >
+            LINEでログイン
+          </button>
+        </div>
       </div>
     );
   }

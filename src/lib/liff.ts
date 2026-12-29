@@ -46,6 +46,47 @@ export function buildMiniAppInviteUrl(inviteCode: string): string {
   return `${base}?invite=${encodeURIComponent(inviteCode)}`;
 }
 
+function getCleanRedirectUri(): string {
+  try {
+    const u = new URL(window.location.href);
+    u.searchParams.delete('code');
+    u.searchParams.delete('state');
+    u.searchParams.delete('liffClientId');
+    u.searchParams.delete('liffRedirectUri');
+    return u.toString();
+  } catch {
+    return window.location.href;
+  }
+}
+
+export function isStandaloneWebApp(): boolean {
+  try {
+    const nav = window.navigator as Navigator & { standalone?: boolean };
+    return (
+      Boolean(nav.standalone) ||
+      window.matchMedia?.('(display-mode: standalone)')?.matches === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function triggerLineLogin(): Promise<void> {
+  if (!isLiffConfigured) return;
+  try {
+    if (!liffInitialized) {
+      await liff.init({
+        liffId: LIFF_ID,
+        withLoginOnExternalBrowser: false,
+      });
+      liffInitialized = true;
+    }
+    liff.login({ redirectUri: getCleanRedirectUri() });
+  } catch (err) {
+    console.error('triggerLineLogin failed:', err);
+  }
+}
+
 export async function initLiffSession(options?: {
   autoLoginExternal?: boolean;
 }): Promise<LiffSession> {
@@ -72,7 +113,7 @@ export async function initLiffSession(options?: {
 
     if (!liff.isLoggedIn()) {
       if (autoLoginExternal) {
-        liff.login({ redirectUri: window.location.href });
+        liff.login({ redirectUri: getCleanRedirectUri() });
       }
       return {
         userId: '',

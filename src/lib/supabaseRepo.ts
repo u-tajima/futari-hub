@@ -35,29 +35,72 @@ export interface HomeSnapshot {
   tasks: TaskItem[];
 }
 
-export async function tryReuseExistingSession(): Promise<AppUser | null> {
-  if (!supabase) return null;
+export type SessionReuseResult =
+  | { status: 'ok'; user: AppUser }
+  | { status: 'transient_error'; authUid: string }
+  | { status: 'none' };
+
+function isAuthInvalidError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: number; code?: string; message?: string };
+  if (e.status === 400 || e.status === 401 || e.status === 403) return true;
+  const msg = String(e.message ?? '').toLowerCase();
+  return (
+    msg.includes('invalid_grant') ||
+    msg.includes('refresh token') ||
+    msg.includes('jwt expired') ||
+    msg.includes('invalid jwt')
+  );
+}
+
+const delayMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export async function tryReuseExistingSession(): Promise<SessionReuseResult> {
+  if (!supabase) return { status: 'none' };
   try {
     const { data } = await supabase.auth.getSession();
     let session = data.session;
-    if (!session?.user) return null;
+    if (!session?.user) return { status: 'none' };
+    const authUid = session.user.id;
 
     const expiresAtMs = (session.expires_at ?? 0) * 1000;
     if (expiresAtMs > 0 && expiresAtMs < Date.now() + 60_000) {
-      const refreshed = await supabase.auth.refreshSession();
-      if (refreshed.error || !refreshed.data.session?.user) return null;
+      let refreshed = await supabase.auth.refreshSession();
+      if (refreshed.error && !isAuthInvalidError(refreshed.error)) {
+        await delayMs(500);
+        refreshed = await supabase.auth.refreshSession();
+      }
+      if (refreshed.error) {
+        return isAuthInvalidError(refreshed.error)
+          ? { status: 'none' }
+          : { status: 'transient_error', authUid };
+      }
+      if (!refreshed.data.session?.user) return { status: 'none' };
       session = refreshed.data.session;
     }
 
-    const { data: userRow } = await supabase
-      .from('users')
-      .select('*')
-      .eq('auth_uid', session.user.id)
-      .maybeSingle();
-    if (!userRow) return null;
-    return normalizeUser(userRow as Record<string, unknown>);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const { data: userRow, error } = await supabase
+          .from('users')
+          .select('*')
+          .eq('auth_uid', session.user.id)
+          .maybeSingle();
+
+        if (!error) {
+          if (!userRow) return { status: 'none' };
+          return { status: 'ok', user: normalizeUser(userRow as Record<string, unknown>) };
+        }
+        if (isAuthInvalidError(error)) return { status: 'none' };
+      } catch {
+        // transient network failure on cold start
+      }
+      if (attempt === 0) await delayMs(500);
+    }
+
+    return { status: 'transient_error', authUid };
   } catch {
-    return null;
+    return { status: 'none' };
   }
 }
 
