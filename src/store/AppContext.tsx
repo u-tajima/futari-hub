@@ -398,14 +398,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [isRemoteActive, state.household?.id],
   );
 
-  // Fast Bootstrap: Reuse existing Supabase JWT + Home-only fetch in parallel with LIFF init
+  // Fast Bootstrap: Reuse (and auto-refresh) existing Supabase session first so external browsers
+  // do not repeatedly redirect to LINE Login when LIFF's short-lived token expires.
   useEffect(() => {
     let active = true;
 
     async function bootstrap() {
-      const liffPromise = initLiffSession();
-
-      // Fast path: reuse valid Supabase session immediately without waiting for LINE cold auth
       let reusedUser: AppUser | null = null;
       if (isSupabaseConfigured && isLiffConfigured) {
         reusedUser = await tryReuseExistingSession();
@@ -425,11 +423,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      const session = await liffPromise;
+      const session = await initLiffSession({ autoLoginExternal: !reusedUser });
       if (!active) return;
       setLiffSession(session);
 
-      if (isSupabaseConfigured && isLiffConfigured && session.idToken) {
+      if (isSupabaseConfigured && isLiffConfigured && session.idToken && session.userId) {
         // Only call line-auth Edge Function if no valid reused session or different LINE user
         const needsLineAuth = !reusedUser || reusedUser.line_user_id !== session.userId;
         if (needsLineAuth) {

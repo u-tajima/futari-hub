@@ -39,10 +39,15 @@ export async function tryReuseExistingSession(): Promise<AppUser | null> {
   if (!supabase) return null;
   try {
     const { data } = await supabase.auth.getSession();
-    const session = data.session;
+    let session = data.session;
     if (!session?.user) return null;
+
     const expiresAtMs = (session.expires_at ?? 0) * 1000;
-    if (expiresAtMs > 0 && expiresAtMs < Date.now() + 60_000) return null;
+    if (expiresAtMs > 0 && expiresAtMs < Date.now() + 60_000) {
+      const refreshed = await supabase.auth.refreshSession();
+      if (refreshed.error || !refreshed.data.session?.user) return null;
+      session = refreshed.data.session;
+    }
 
     const { data: userRow } = await supabase
       .from('users')

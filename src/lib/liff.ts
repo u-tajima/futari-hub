@@ -46,7 +46,10 @@ export function buildMiniAppInviteUrl(inviteCode: string): string {
   return `${base}?invite=${encodeURIComponent(inviteCode)}`;
 }
 
-export async function initLiffSession(): Promise<LiffSession> {
+export async function initLiffSession(options?: {
+  autoLoginExternal?: boolean;
+}): Promise<LiffSession> {
+  const autoLoginExternal = options?.autoLoginExternal ?? true;
   const inviteCodeFromUrl = getInviteCodeFromUrl();
 
   if (!isLiffConfigured) {
@@ -63,15 +66,17 @@ export async function initLiffSession(): Promise<LiffSession> {
   try {
     await liff.init({
       liffId: LIFF_ID,
-      withLoginOnExternalBrowser: true,
+      withLoginOnExternalBrowser: autoLoginExternal,
     });
     liffInitialized = true;
 
     if (!liff.isLoggedIn()) {
-      liff.login({ redirectUri: window.location.href });
+      if (autoLoginExternal) {
+        liff.login({ redirectUri: window.location.href });
+      }
       return {
         userId: '',
-        displayName: 'ログイン中...',
+        displayName: autoLoginExternal ? 'ログイン中...' : '',
         idToken: null,
         isMock: false,
         inLineClient: liff.isInClient(),
