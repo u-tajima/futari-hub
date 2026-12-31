@@ -336,7 +336,7 @@ export async function parseWithGemini(
   text: string,
   senderRole: 'husband' | 'wife',
   apiKey: string,
-  model = 'gemini-3.8-flash',
+  model = 'gemini-3.5-flash-lite',
 ): Promise<DomainAction[]> {
   if (!apiKey || text.length > 500) return [];
   const now = new Date();

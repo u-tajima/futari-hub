@@ -1,6 +1,6 @@
 // Supabase Edge Function: household-command
 // アプリ内「AI操作」用の疎結合コマンド窓口。
-// 高速正規表現（0円）→ Gemini (既定 gemini-3.8-flash 無料枠) → _shared/householdDomain.ts の共通ドメイン層で実行する。
+// 高速正規表現（0円）→ Gemini (既定 gemini-3.5-flash-lite 無料枠) → _shared/householdDomain.ts の共通ドメイン層で実行する。
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 import {
@@ -35,7 +35,7 @@ Deno.serve(async (req) => {
     const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
     const geminiApiKey = (Deno.env.get('GEMINI_API_KEY') ?? '').trim();
-    const geminiModel = (Deno.env.get('GEMINI_MODEL') ?? 'gemini-3.8-flash').trim();
+    const geminiModel = (Deno.env.get('GEMINI_MODEL') ?? 'gemini-3.5-flash-lite').trim();
 
     const userClient = createClient(supabaseUrl, supabaseAnonKey, {
       global: { headers: { Authorization: authHeader } },

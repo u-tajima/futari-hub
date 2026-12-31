@@ -49,7 +49,7 @@ Deno.serve(async (req) => {
   const accessToken = (Deno.env.get('LINE_CHANNEL_ACCESS_TOKEN') ?? '').trim();
   const channelSecret = (Deno.env.get('LINE_MESSAGING_CHANNEL_SECRET') ?? '').trim();
   const geminiApiKey = (Deno.env.get('GEMINI_API_KEY') ?? '').trim();
-  const geminiModel = (Deno.env.get('GEMINI_MODEL') ?? 'gemini-3.8-flash').trim();
+  const geminiModel = (Deno.env.get('GEMINI_MODEL') ?? 'gemini-3.5-flash-lite').trim();
 
   if (req.method !== 'POST') {
     let botApiStatus = 0;
