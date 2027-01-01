@@ -185,31 +185,40 @@ export function HomeView({ onNavigate }: { onNavigate: (tab: TabId) => void }) {
             </span>
           </div>
 
-          <div className="mt-3 space-y-1.5">
+          <div className="mt-2.5 space-y-1.5">
             {/* 3-state Dinner Selector: いる / 不要 / 未定 */}
-            <div className="grid grid-cols-3 gap-0.5 rounded-xl bg-[#F2F2F7] p-0.5 text-[11px] font-medium">
-              {(
-                [
-                  { id: 'yes', label: 'いる', value: true },
-                  { id: 'no', label: '不要', value: false },
-                  { id: 'unset', label: '未定', value: null },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => updateDailyStatus({ dinner_needed: opt.value })}
-                  className={`rounded-[9px] py-1.5 transition ${
-                    dinnerState === opt.id
-                      ? opt.id === 'yes'
-                        ? 'bg-[#0F766E] font-semibold text-white shadow-2xs'
-                        : 'bg-white font-semibold text-[#1C1C1E] shadow-2xs'
-                      : 'text-[#8E8E93]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+            <div>
+              <p className="mb-1 px-0.5 text-[10px] font-medium leading-none text-[#8E8E93]">
+                夕飯
+              </p>
+              <div
+                role="group"
+                aria-label="今日の夕飯"
+                className="grid grid-cols-3 gap-0.5 rounded-xl bg-[#F2F2F7] p-0.5 text-[11px] font-medium"
+              >
+                {(
+                  [
+                    { id: 'yes', label: 'いる', value: true },
+                    { id: 'no', label: '不要', value: false },
+                    { id: 'unset', label: '未定', value: null },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => updateDailyStatus({ dinner_needed: opt.value })}
+                    className={`rounded-[9px] py-1.5 transition ${
+                      dinnerState === opt.id
+                        ? opt.id === 'yes'
+                          ? 'bg-[#0F766E] font-semibold text-white shadow-2xs'
+                          : 'bg-white font-semibold text-[#1C1C1E] shadow-2xs'
+                        : 'text-[#8E8E93]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <button

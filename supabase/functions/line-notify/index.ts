@@ -1,6 +1,7 @@
 // Supabase Edge Function: line-notify
 // 1. 手動通知: mode = 'manual'（JWT認証必須・自分の所属世帯グループまたは同世帯パートナーのみ送信許可）
-// 2. 定時通知: mode = 'daily_digest'（CRON_SECRET 必須・fail-closed）
+// 2. 朝の定時通知: mode = 'daily_digest'（CRON_SECRET / Vault 検証必須・fail-closed）
+// 3. 17:30 夕飯・帰宅リマインド: mode = 'evening_status_reminder'（未定メンバーがいる場合のみ通知）
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 
@@ -16,6 +17,22 @@ function constantTimeEqual(a: string, b: string): boolean {
     diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
   return diff === 0;
+}
+
+async function verifyCronRequest(
+  req: Request,
+  adminClient: ReturnType<typeof createClient>,
+): Promise<boolean> {
+  const provided = (req.headers.get('x-cron-secret') ?? '').trim();
+  if (!provided) return false;
+
+  const envSecret = (Deno.env.get('CRON_SECRET') ?? '').trim();
+  if (envSecret && constantTimeEqual(provided, envSecret)) {
+    return true;
+  }
+
+  const { data, error } = await adminClient.rpc('verify_cron_secret', { p_secret: provided });
+  return !error && data === true;
 }
 
 async function pushLineMessage(to: string, text: string, accessToken: string) {
@@ -54,18 +71,22 @@ Deno.serve(async (req) => {
     const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
     const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+    const appUrl = (Deno.env.get('LINE_APP_URL') || 'https://liff.line.me/2013448328-s2zSkKNM').trim();
 
     const adminClient = createClient(supabaseUrl, supabaseServiceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    const payload = await req.json();
+    const payload = (await req.json().catch(() => ({}))) as {
+      mode?: string;
+      message?: string;
+      dryRun?: boolean;
+      force?: boolean;
+    };
 
-    // 1. 定時通知（毎朝8時）— CRON_SECRET 未設定・不一致は必ず拒否（fail-closed）
+    // 1. 朝の定時通知（毎朝8時）— CRON_SECRET / Vault 検証必須（fail-closed）
     if (payload.mode === 'daily_digest') {
-      const cronSecret = (Deno.env.get('CRON_SECRET') ?? '').trim();
-      const provided = (req.headers.get('x-cron-secret') ?? '').trim();
-      if (!cronSecret || !provided || !constantTimeEqual(provided, cronSecret)) {
+      if (!(await verifyCronRequest(req, adminClient))) {
         return new Response(JSON.stringify({ error: 'Unauthorized cron call' }), {
           status: 401,
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -155,7 +176,145 @@ Deno.serve(async (req) => {
       });
     }
 
-    // 2. 手動通知 — ログイン済みユーザー JWT 検証＋自分の所属世帯のみ送信許可
+    // 2. 17:30 夕飯・帰宅予定リマインド（未定のメンバーがいる世帯のみ通知）
+    if (payload.mode === 'evening_status_reminder') {
+      if (!(await verifyCronRequest(req, adminClient))) {
+        return new Response(JSON.stringify({ error: 'Unauthorized cron call' }), {
+          status: 401,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+
+      const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
+      const todayStartIso = `${today}T00:00:00+09:00`;
+      const dryRun = Boolean(payload.dryRun);
+      const force = Boolean(payload.force);
+
+      const { data: households } = await adminClient
+        .from('households')
+        .select('id, line_group_id');
+
+      let sentCount = 0;
+      const preview: Array<{ householdId: string; skipped?: string; targets: string[]; message?: string }> = [];
+
+      for (const h of households ?? []) {
+        const [{ data: members }, { data: statuses }, { data: existingReminder }] = await Promise.all([
+          adminClient
+            .from('users')
+            .select('id, line_user_id, display_name')
+            .eq('household_id', h.id),
+          adminClient
+            .from('daily_statuses')
+            .select('user_id, dinner_needed, return_time')
+            .eq('household_id', h.id)
+            .eq('target_date', today),
+          adminClient
+            .from('chat_messages')
+            .select('id')
+            .eq('household_id', h.id)
+            .eq('sender_name', '夕飯・帰宅リマインド')
+            .gte('created_at', todayStartIso)
+            .limit(1)
+            .maybeSingle(),
+        ]);
+
+        if (!force && !dryRun && existingReminder?.id) {
+          preview.push({ householdId: h.id, skipped: 'already_sent_today', targets: [] });
+          continue;
+        }
+
+        const missingMembers: Array<{
+          userId: string;
+          lineUserId: string | null;
+          displayName: string;
+          missingItems: string[];
+        }> = [];
+
+        for (const m of members ?? []) {
+          const st = (statuses ?? []).find((s) => s.user_id === m.id);
+          const missing: string[] = [];
+          if (st?.dinner_needed === null || st?.dinner_needed === undefined) {
+            missing.push('夕飯');
+          }
+          if (!st?.return_time || !String(st.return_time).trim()) {
+            missing.push('帰宅時間');
+          }
+          if (missing.length > 0) {
+            missingMembers.push({
+              userId: m.id,
+              lineUserId: m.line_user_id ?? null,
+              displayName: m.display_name || 'メンバー',
+              missingItems: missing,
+            });
+          }
+        }
+
+        if (missingMembers.length === 0) {
+          preview.push({ householdId: h.id, skipped: 'all_set', targets: [] });
+          continue;
+        }
+
+        const lines = [
+          '[Futari Hub] 今日の夕飯・帰宅予定が未定です',
+          '',
+          ...missingMembers.map((m) => `・${m.displayName}: ${m.missingItems.join('・')}`),
+          '',
+          'アプリから設定するか、トークで「夕飯いる、19時帰り」のように送ってください。',
+          appUrl,
+        ];
+        const groupMessage = lines.join('\n');
+
+        if (dryRun) {
+          preview.push({
+            householdId: h.id,
+            targets: missingMembers.map((m) => `${m.displayName}(${m.missingItems.join('/')})`),
+            message: groupMessage,
+          });
+          continue;
+        }
+
+        if (h.line_group_id) {
+          await pushLineMessage(h.line_group_id, groupMessage, accessToken);
+          sentCount += 1;
+        } else {
+          for (const m of missingMembers) {
+            if (!m.lineUserId) continue;
+            const personalText = [
+              `[Futari Hub] 今日の${m.missingItems.join('・')}が未定です`,
+              '',
+              'アプリから設定するか、このトークで「夕飯いる、19時帰り」のように送ってください。',
+              appUrl,
+            ].join('\n');
+            await pushLineMessage(m.lineUserId, personalText, accessToken);
+            sentCount += 1;
+          }
+        }
+
+        await adminClient.from('chat_messages').insert({
+          household_id: h.id,
+          sender_user_id: null,
+          sender_name: '夕飯・帰宅リマインド',
+          sender_type: 'notification',
+          body: groupMessage,
+          source: 'line',
+        });
+
+        preview.push({
+          householdId: h.id,
+          targets: missingMembers.map((m) => `${m.displayName}(${m.missingItems.join('/')})`),
+        });
+      }
+
+      return new Response(
+        JSON.stringify({ ok: true, today, dryRun, sentCount, preview }),
+        {
+          status: 200,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        },
+      );
+    }
+
+    // 3. 手動通知 — ログイン済みユーザー JWT 検証＋自分の所属世帯のみ送信許可
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) {
       return new Response(JSON.stringify({ error: 'Unauthorized' }), {
@@ -190,7 +349,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    const { message } = payload as { message?: string };
+    const { message } = payload;
     if (!message?.trim()) {
       return new Response(JSON.stringify({ error: 'message is required' }), {
         status: 400,
