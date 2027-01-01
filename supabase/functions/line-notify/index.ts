@@ -1,7 +1,7 @@
 // Supabase Edge Function: line-notify
 // 1. 手動通知: mode = 'manual'（JWT認証必須・自分の所属世帯グループまたは同世帯パートナーのみ送信許可）
-// 2. 朝の定時通知: mode = 'daily_digest'（CRON_SECRET / Vault 検証必須・fail-closed）
-// 3. 17:30 夕飯・帰宅リマインド: mode = 'evening_status_reminder'（未定メンバーがいる場合のみ通知）
+// 2. 朝の定時通知: mode = 'daily_digest'（毎朝 07:30 JST: 今日の予定・天気・買い物・期限間近タスク）
+// 3. 17:30 夕飯・帰宅リマインド: mode = 'evening_status_reminder'（未定メンバーがいる場合のみシンプル通知＋買い物・期限間近タスク）
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 
@@ -54,6 +54,87 @@ async function pushLineMessage(to: string, text: string, accessToken: string) {
   }
 }
 
+function shortDate(dateKey: string): string {
+  const [, m, d] = dateKey.split('-').map(Number);
+  return `${m}/${d}`;
+}
+
+function formatJstHeaderDate(now: Date): string {
+  const md = now.toLocaleDateString('ja-JP', {
+    month: 'numeric',
+    day: 'numeric',
+    timeZone: 'Asia/Tokyo',
+  });
+  const wd = now.toLocaleDateString('ja-JP', {
+    weekday: 'short',
+    timeZone: 'Asia/Tokyo',
+  });
+  return `${md} (${wd})`;
+}
+
+function weatherCodeToJa(code: number): string {
+  if (code === 0) return '快晴';
+  if (code === 1 || code === 2) return '晴れ';
+  if (code === 3) return '曇り';
+  if (code === 45 || code === 48) return '霧';
+  if (code >= 51 && code <= 57) return '小雨';
+  if (code >= 61 && code <= 67) return '雨';
+  if (code >= 71 && code <= 77) return '雪';
+  if (code >= 80 && code <= 82) return 'にわか雨';
+  if (code === 85 || code === 86) return '雪';
+  if (code >= 95) return '雷雨';
+  return '曇り';
+}
+
+async function fetchTodayWeatherLine(): Promise<string | null> {
+  const lat = (Deno.env.get('WEATHER_LAT') ?? '35.1815').trim();
+  const lon = (Deno.env.get('WEATHER_LON') ?? '136.9066').trim();
+  try {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Asia%2FTokyo&forecast_days=1`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      daily?: {
+        weather_code?: number[];
+        temperature_2m_max?: number[];
+        temperature_2m_min?: number[];
+        precipitation_probability_max?: number[];
+      };
+    };
+    const code = data.daily?.weather_code?.[0];
+    const tMax = data.daily?.temperature_2m_max?.[0];
+    const tMin = data.daily?.temperature_2m_min?.[0];
+    const pop = data.daily?.precipitation_probability_max?.[0];
+    if (typeof code !== 'number' || typeof tMax !== 'number' || typeof tMin !== 'number') {
+      return null;
+    }
+    const label = weatherCodeToJa(code);
+    const popText = typeof pop === 'number' ? ` / 降水確率 ${Math.round(pop)}%` : '';
+    return `${label} ${Math.round(tMax)}℃ / ${Math.round(tMin)}℃${popText}`;
+  } catch {
+    return null;
+  }
+}
+
+function appendShoppingAndUpcomingLines(
+  lines: string[],
+  shoppingItems: Array<{ title: string }>,
+  upcomingTasks: Array<{ title: string; due_date: string | null }>,
+) {
+  if (shoppingItems.length > 0) {
+    lines.push('', '■ 買い物');
+    for (const s of shoppingItems) {
+      lines.push(`・${s.title}`);
+    }
+  }
+  if (upcomingTasks.length > 0) {
+    lines.push('', '■ 期限が近いタスク');
+    for (const t of upcomingTasks) {
+      lines.push(`・${t.title}${t.due_date ? `（${shortDate(t.due_date)}まで）` : ''}`);
+    }
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -71,7 +152,6 @@ Deno.serve(async (req) => {
     const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
     const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
-    const appUrl = (Deno.env.get('LINE_APP_URL') || 'https://liff.line.me/2013448328-s2zSkKNM').trim();
 
     const adminClient = createClient(supabaseUrl, supabaseServiceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
@@ -84,7 +164,7 @@ Deno.serve(async (req) => {
       force?: boolean;
     };
 
-    // 1. 朝の定時通知（毎朝8時）— CRON_SECRET / Vault 検証必須（fail-closed）
+    // 1. 朝の定時通知（毎朝 07:30 JST: 今日の予定・天気・買い物・期限間近タスク）
     if (payload.mode === 'daily_digest') {
       if (!(await verifyCronRequest(req, adminClient))) {
         return new Response(JSON.stringify({ error: 'Unauthorized cron call' }), {
@@ -93,41 +173,72 @@ Deno.serve(async (req) => {
         });
       }
 
-      const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
+      const now = new Date();
+      const today = now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
+      const todayStartIso = `${today}T00:00:00+09:00`;
       const threeDaysLater = new Date(Date.now() + 3 * 86400_000).toLocaleDateString('sv-SE', {
         timeZone: 'Asia/Tokyo',
       });
+      const dryRun = Boolean(payload.dryRun);
+      const force = Boolean(payload.force);
 
-      const { data: households } = await adminClient
-        .from('households')
-        .select('id, line_group_id');
+      const [weatherLine, { data: households }] = await Promise.all([
+        fetchTodayWeatherLine(),
+        adminClient.from('households').select('id, line_group_id'),
+      ]);
+
       let sentCount = 0;
+      const preview: Array<{ householdId: string; skipped?: string; message?: string }> = [];
 
       for (const h of households ?? []) {
-        const [{ data: members }, { data: events }, { data: tasks }] = await Promise.all([
-          adminClient.from('users').select('line_user_id, display_name').eq('household_id', h.id),
-          adminClient
-            .from('events')
-            .select('title, start_at, is_all_day')
-            .eq('household_id', h.id)
-            .gte('start_at', `${today}T00:00:00+09:00`)
-            .lte('start_at', `${today}T23:59:59+09:00`)
-            .order('start_at'),
-          adminClient
-            .from('tasks')
-            .select('title, due_date')
-            .eq('household_id', h.id)
-            .eq('is_completed', false)
-            .not('due_date', 'is', null)
-            .lte('due_date', threeDaysLater)
-            .order('due_date'),
-        ]);
+        const [{ data: members }, { data: events }, { data: shopping }, { data: upcoming }, { data: existing }] =
+          await Promise.all([
+            adminClient.from('users').select('line_user_id, display_name').eq('household_id', h.id),
+            adminClient
+              .from('events')
+              .select('title, start_at, is_all_day')
+              .eq('household_id', h.id)
+              .gte('start_at', `${today}T00:00:00+09:00`)
+              .lte('start_at', `${today}T23:59:59+09:00`)
+              .order('start_at'),
+            adminClient
+              .from('tasks')
+              .select('title')
+              .eq('household_id', h.id)
+              .eq('list_type', 'shopping')
+              .eq('is_completed', false)
+              .order('created_at', { ascending: true }),
+            adminClient
+              .from('tasks')
+              .select('title, due_date')
+              .eq('household_id', h.id)
+              .neq('list_type', 'shopping')
+              .eq('is_completed', false)
+              .not('due_date', 'is', null)
+              .lte('due_date', threeDaysLater)
+              .order('due_date'),
+            adminClient
+              .from('chat_messages')
+              .select('id')
+              .eq('household_id', h.id)
+              .eq('sender_name', '朝のまとめ')
+              .gte('created_at', todayStartIso)
+              .limit(1)
+              .maybeSingle(),
+          ]);
 
-        if (!events?.length && !tasks?.length) continue;
+        if (!force && !dryRun && existing?.id) {
+          preview.push({ householdId: h.id, skipped: 'already_sent_today' });
+          continue;
+        }
 
-        const lines: string[] = [`[Futari Hub] ${today} のまとめ`];
+        const lines: string[] = [`${formatJstHeaderDate(now)} の予定と天気`];
+        if (weatherLine) {
+          lines.push(`天気: ${weatherLine}`);
+        }
+
+        lines.push('', '■ 今日の予定');
         if (events?.length) {
-          lines.push('', '■ 今日の予定');
           for (const e of events) {
             const time = e.is_all_day
               ? '終日'
@@ -138,15 +249,17 @@ Deno.serve(async (req) => {
                 });
             lines.push(`・${time} ${e.title}`);
           }
-        }
-        if (tasks?.length) {
-          lines.push('', '■ 期限間近のタスク');
-          for (const t of tasks) {
-            lines.push(`・${t.title}（${t.due_date}まで）`);
-          }
+        } else {
+          lines.push('・なし');
         }
 
+        appendShoppingAndUpcomingLines(lines, shopping ?? [], upcoming ?? []);
         const text = lines.join('\n');
+
+        if (dryRun) {
+          preview.push({ householdId: h.id, message: text });
+          continue;
+        }
 
         if (h.line_group_id) {
           await pushLineMessage(h.line_group_id, text, accessToken);
@@ -168,15 +281,17 @@ Deno.serve(async (req) => {
           body: text,
           source: 'line',
         });
+
+        preview.push({ householdId: h.id });
       }
 
-      return new Response(JSON.stringify({ ok: true, sentCount }), {
+      return new Response(JSON.stringify({ ok: true, today, dryRun, sentCount, preview }), {
         status: 200,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
 
-    // 2. 17:30 夕飯・帰宅予定リマインド（未定のメンバーがいる世帯のみ通知）
+    // 2. 17:30 夕飯・帰宅予定リマインド（シンプル表記＋買い物＆期限が近いタスクを箇条書き）
     if (payload.mode === 'evening_status_reminder') {
       if (!(await verifyCronRequest(req, adminClient))) {
         return new Response(JSON.stringify({ error: 'Unauthorized cron call' }), {
@@ -187,6 +302,9 @@ Deno.serve(async (req) => {
 
       const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
       const todayStartIso = `${today}T00:00:00+09:00`;
+      const threeDaysLater = new Date(Date.now() + 3 * 86400_000).toLocaleDateString('sv-SE', {
+        timeZone: 'Asia/Tokyo',
+      });
       const dryRun = Boolean(payload.dryRun);
       const force = Boolean(payload.force);
 
@@ -198,25 +316,42 @@ Deno.serve(async (req) => {
       const preview: Array<{ householdId: string; skipped?: string; targets: string[]; message?: string }> = [];
 
       for (const h of households ?? []) {
-        const [{ data: members }, { data: statuses }, { data: existingReminder }] = await Promise.all([
-          adminClient
-            .from('users')
-            .select('id, line_user_id, display_name')
-            .eq('household_id', h.id),
-          adminClient
-            .from('daily_statuses')
-            .select('user_id, dinner_needed, return_time')
-            .eq('household_id', h.id)
-            .eq('target_date', today),
-          adminClient
-            .from('chat_messages')
-            .select('id')
-            .eq('household_id', h.id)
-            .eq('sender_name', '夕飯・帰宅リマインド')
-            .gte('created_at', todayStartIso)
-            .limit(1)
-            .maybeSingle(),
-        ]);
+        const [{ data: members }, { data: statuses }, { data: shopping }, { data: upcoming }, { data: existingReminder }] =
+          await Promise.all([
+            adminClient
+              .from('users')
+              .select('id, line_user_id, display_name')
+              .eq('household_id', h.id),
+            adminClient
+              .from('daily_statuses')
+              .select('user_id, dinner_needed, return_time')
+              .eq('household_id', h.id)
+              .eq('target_date', today),
+            adminClient
+              .from('tasks')
+              .select('title')
+              .eq('household_id', h.id)
+              .eq('list_type', 'shopping')
+              .eq('is_completed', false)
+              .order('created_at', { ascending: true }),
+            adminClient
+              .from('tasks')
+              .select('title, due_date')
+              .eq('household_id', h.id)
+              .neq('list_type', 'shopping')
+              .eq('is_completed', false)
+              .not('due_date', 'is', null)
+              .lte('due_date', threeDaysLater)
+              .order('due_date'),
+            adminClient
+              .from('chat_messages')
+              .select('id')
+              .eq('household_id', h.id)
+              .eq('sender_name', '夕飯・帰宅リマインド')
+              .gte('created_at', todayStartIso)
+              .limit(1)
+              .maybeSingle(),
+          ]);
 
         if (!force && !dryRun && existingReminder?.id) {
           preview.push({ householdId: h.id, skipped: 'already_sent_today', targets: [] });
@@ -254,15 +389,12 @@ Deno.serve(async (req) => {
           continue;
         }
 
-        const lines = [
-          '[Futari Hub] 今日の夕飯・帰宅予定が未定です',
-          '',
+        const groupLines = [
+          '夕飯・帰宅予定が未定です',
           ...missingMembers.map((m) => `・${m.displayName}: ${m.missingItems.join('・')}`),
-          '',
-          'アプリから設定するか、トークで「夕飯いる、19時帰り」のように送ってください。',
-          appUrl,
         ];
-        const groupMessage = lines.join('\n');
+        appendShoppingAndUpcomingLines(groupLines, shopping ?? [], upcoming ?? []);
+        const groupMessage = groupLines.join('\n');
 
         if (dryRun) {
           preview.push({
@@ -279,13 +411,9 @@ Deno.serve(async (req) => {
         } else {
           for (const m of missingMembers) {
             if (!m.lineUserId) continue;
-            const personalText = [
-              `[Futari Hub] 今日の${m.missingItems.join('・')}が未定です`,
-              '',
-              'アプリから設定するか、このトークで「夕飯いる、19時帰り」のように送ってください。',
-              appUrl,
-            ].join('\n');
-            await pushLineMessage(m.lineUserId, personalText, accessToken);
+            const personalLines = [`今日の${m.missingItems.join('・')}が未定です`];
+            appendShoppingAndUpcomingLines(personalLines, shopping ?? [], upcoming ?? []);
+            await pushLineMessage(m.lineUserId, personalLines.join('\n'), accessToken);
             sentCount += 1;
           }
         }
@@ -357,7 +485,6 @@ Deno.serve(async (req) => {
       });
     }
 
-    // 送信先は必ずサーバー側で自分の所属世帯から解決（クライアント指定の宛先は信用しない）
     const [{ data: hh }, { data: partners }] = await Promise.all([
       adminClient
         .from('households')

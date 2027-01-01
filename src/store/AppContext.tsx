@@ -1458,13 +1458,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const today = getTodayKey();
       const nextCompleted = !target.is_completed;
 
+      const isRecurring = target.list_type !== 'shopping' && target.recurrence_rule !== 'none';
+      const nextDueDate = isRecurring
+        ? advanceDateByRecurrence(target.due_date ?? today, target.recurrence_rule)
+        : null;
+
       const patch: Partial<TaskItem> =
-        target.list_type === 'routine' && nextCompleted && target.recurrence_rule !== 'none'
+        isRecurring && nextCompleted
           ? {
               is_completed: false,
               completed_by: currentUser.id,
               completed_at: nowIso,
-              due_date: advanceDateByRecurrence(target.due_date ?? today, target.recurrence_rule),
+              due_date: nextDueDate,
+              subtasks: target.subtasks.map((st) => ({ ...st, done: false })),
             }
           : {
               is_completed: nextCompleted,
@@ -1478,6 +1484,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }));
       if (isRemoteActive && supabase) {
         runDb(supabase.from('tasks').update(patch).eq('id', id), 'tasks.toggle');
+      }
+      if (isRecurring && nextCompleted && nextDueDate) {
+        const [, m, d] = nextDueDate.split('-').map(Number);
+        showToast(`完了しました（次回 ${m}/${d}）`);
       }
     },
     [currentUser.id, isRemoteActive, state.tasks],
