@@ -146,6 +146,17 @@ export interface TaskItem {
   created_at: string;
 }
 
+export interface TaskCompletion {
+  id: string;
+  household_id: string;
+  task_id: string | null;
+  task_title: string;
+  list_type: TaskListType;
+  recurrence_rule: TaskRecurrence;
+  completed_by: string | null;
+  completed_at: string;
+}
+
 export interface NotificationLog {
   id: string;
   sentAt: string;

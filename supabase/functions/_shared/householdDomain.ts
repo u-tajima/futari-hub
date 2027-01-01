@@ -776,6 +776,15 @@ export async function executeDomainActions(
           summaries.push(`タスク完了: ${found.title}`);
           replyParts.push(`タスク完了: ${found.title}`);
         }
+        await supabase.from('task_completions').insert({
+          household_id: householdId,
+          task_id: found.id,
+          task_title: found.title,
+          list_type: found.list_type,
+          recurrence_rule: found.recurrence_rule || 'none',
+          completed_by: userId,
+          completed_at: nowIso,
+        });
         mutated.add('tasks');
         mutated.add('home');
       } else {

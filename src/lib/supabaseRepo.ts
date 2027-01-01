@@ -8,6 +8,7 @@ import type {
   Household,
   PartyId,
   SettlementRecord,
+  TaskCompletion,
   TaskItem,
   Transaction,
 } from '../types/models';
@@ -21,6 +22,7 @@ export interface RemoteSnapshot {
   transactions: Transaction[];
   settlements: SettlementRecord[];
   tasks: TaskItem[];
+  taskCompletions: TaskCompletion[];
   chatMessages: ChatMessage[];
   albums: Album[];
   albumPhotos: AlbumPhoto[];
@@ -252,18 +254,31 @@ export async function fetchFinanceSection(householdId: string): Promise<{
   };
 }
 
-export async function fetchAllTasksSection(householdId: string): Promise<TaskItem[]> {
-  if (!supabase) return [];
-  const { data } = await supabase
-    .from('tasks')
-    .select('*')
-    .eq('household_id', householdId)
-    .order('created_at', { ascending: false })
-    .limit(250);
-  return (data ?? []).map((t) => ({
-    ...(t as TaskItem),
-    subtasks: Array.isArray((t as TaskItem).subtasks) ? (t as TaskItem).subtasks : [],
-  }));
+export async function fetchAllTasksSection(
+  householdId: string,
+): Promise<{ tasks: TaskItem[]; taskCompletions: TaskCompletion[] }> {
+  if (!supabase) return { tasks: [], taskCompletions: [] };
+  const [tasksRes, completionsRes] = await Promise.all([
+    supabase
+      .from('tasks')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('created_at', { ascending: false })
+      .limit(250),
+    supabase
+      .from('task_completions')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('completed_at', { ascending: false })
+      .limit(100),
+  ]);
+  return {
+    tasks: (tasksRes.data ?? []).map((t) => ({
+      ...(t as TaskItem),
+      subtasks: Array.isArray((t as TaskItem).subtasks) ? (t as TaskItem).subtasks : [],
+    })),
+    taskCompletions: (completionsRes.data ?? []) as TaskCompletion[],
+  };
 }
 
 export function extractAlbumStoragePath(
@@ -373,6 +388,7 @@ export async function fetchRemoteSnapshot(householdId: string | null): Promise<R
       transactions: [],
       settlements: [],
       tasks: [],
+      taskCompletions: [],
       chatMessages: [],
       albums: [],
       albumPhotos: [],
@@ -387,6 +403,7 @@ export async function fetchRemoteSnapshot(householdId: string | null): Promise<R
     txRes,
     settleRes,
     tasksRes,
+    completionsRes,
     chatRes,
     albumsRes,
     photosRes,
@@ -410,6 +427,12 @@ export async function fetchRemoteSnapshot(householdId: string | null): Promise<R
       .select('*')
       .eq('household_id', householdId)
       .order('created_at', { ascending: false }),
+    supabase
+      .from('task_completions')
+      .select('*')
+      .eq('household_id', householdId)
+      .order('completed_at', { ascending: false })
+      .limit(100),
     supabase
       .from('chat_messages')
       .select('*')
@@ -451,6 +474,7 @@ export async function fetchRemoteSnapshot(householdId: string | null): Promise<R
       ...(t as TaskItem),
       subtasks: Array.isArray((t as TaskItem).subtasks) ? (t as TaskItem).subtasks : [],
     })),
+    taskCompletions: (completionsRes.data ?? []) as TaskCompletion[],
     chatMessages: (chatRes.data ?? []) as ChatMessage[],
     albums: hydrated.albums,
     albumPhotos: hydrated.albumPhotos,

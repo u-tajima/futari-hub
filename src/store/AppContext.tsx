@@ -62,6 +62,7 @@ import {
   type SettlementTransfer,
   type SharedAccountLink,
   type SubTask,
+  type TaskCompletion,
   type TaskItem,
   type TaskListType,
   type TaskRecurrence,
@@ -90,6 +91,7 @@ interface AppContextValue {
   transactions: Transaction[];
   settlements: SettlementRecord[];
   tasks: TaskItem[];
+  taskCompletions: TaskCompletion[];
   notificationLogs: NotificationLog[];
   chatMessages: ChatMessage[];
   albums: Album[];
@@ -157,6 +159,10 @@ interface AppContextValue {
   toggleTaskComplete: (id: string) => void;
   reviveShoppingTask: (id: string) => void;
   toggleSubtask: (taskId: string, subtaskId: string) => void;
+  nestTaskAsSubtask: (childTaskId: string, parentTaskId: string) => void;
+  promoteSubtaskToTask: (parentTaskId: string, subtaskId: string) => void;
+  restoreTaskFromHistory: (completion: TaskCompletion) => void;
+  deleteTaskCompletion: (id: string) => void;
   updateTask: (id: string, patch: Partial<TaskItem>) => void;
   deleteTask: (id: string) => void;
 
@@ -205,6 +211,9 @@ function loadState(): PersistedState {
         return {
           ...createInitialSeed(),
           ...parsed,
+          taskCompletions: Array.isArray(parsed.taskCompletions)
+            ? parsed.taskCompletions
+            : createInitialSeed().taskCompletions,
           chatMessages: Array.isArray(parsed.chatMessages)
             ? parsed.chatMessages
             : createInitialSeed().chatMessages,
@@ -266,6 +275,7 @@ function loadRemoteCache(): PersistedState | null {
       return {
         ...createInitialSeed(),
         ...parsed,
+        taskCompletions: Array.isArray(parsed.taskCompletions) ? parsed.taskCompletions : [],
         chatMessages: Array.isArray(parsed.chatMessages) ? parsed.chatMessages : [],
         albums: Array.isArray(parsed.albums) ? parsed.albums : [],
         albumPhotos: Array.isArray(parsed.albumPhotos) ? parsed.albumPhotos : [],
@@ -308,6 +318,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ? {
               ...state,
               transactions: state.transactions.slice(0, 120),
+              taskCompletions: state.taskCompletions.slice(0, 100),
               chatMessages: state.chatMessages.slice(-40),
               albumPhotos: state.albumPhotos.slice(0, 80),
             }
@@ -362,6 +373,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         transactions: snap.transactions,
         settlements: snap.settlements,
         tasks: snap.tasks,
+        taskCompletions: snap.taskCompletions,
         chatMessages: snap.chatMessages,
         albums: snap.albums,
         albumPhotos: snap.albumPhotos,
@@ -386,8 +398,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
               settlements: data.settlements,
             }));
           } else if (section === 'tasks') {
-            const allTasks = await fetchAllTasksSection(hhId);
-            setState((prev) => ({ ...prev, tasks: allTasks }));
+            const data = await fetchAllTasksSection(hhId);
+            setState((prev) => ({
+              ...prev,
+              tasks: data.tasks,
+              taskCompletions: data.taskCompletions,
+            }));
           } else if (section === 'album') {
             const data = await fetchAlbumSection(hhId);
             setState((prev) => ({
@@ -494,6 +510,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 transactions: [],
                 settlements: [],
                 tasks: [],
+                taskCompletions: [],
                 chatMessages: [],
                 albums: [],
                 albumPhotos: [],
@@ -566,19 +583,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
         },
       );
     }
-    channel.on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'tasks', filter: `household_id=eq.${hhId}` },
-      () => {
-        if (loadedSectionsRef.current.has('tasks')) {
-          void fetchAllTasksSection(hhId).then((allTasks) =>
-            setState((prev) => ({ ...prev, tasks: allTasks })),
-          );
-        } else {
-          void reloadHomeOnly(hhId);
-        }
-      },
-    );
+    for (const table of ['tasks', 'task_completions']) {
+      channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table, filter: `household_id=eq.${hhId}` },
+        () => {
+          if (loadedSectionsRef.current.has('tasks')) {
+            void fetchAllTasksSection(hhId).then((data) =>
+              setState((prev) => ({
+                ...prev,
+                tasks: data.tasks,
+                taskCompletions: data.taskCompletions,
+              })),
+            );
+          } else if (table === 'tasks') {
+            void reloadHomeOnly(hhId);
+          }
+        },
+      );
+    }
     for (const table of ['albums', 'album_photos']) {
       channel.on(
         'postgres_changes',
@@ -1478,19 +1501,44 @@ export function AppProvider({ children }: { children: ReactNode }) {
               completed_at: nextCompleted ? nowIso : null,
             };
 
+      const completionRecord: TaskCompletion | null =
+        nextCompleted && target.list_type !== 'shopping'
+          ? {
+              id: makeUuid(),
+              household_id: target.household_id,
+              task_id: target.id,
+              task_title: target.title,
+              list_type: target.list_type,
+              recurrence_rule: target.recurrence_rule,
+              completed_by: currentUser.id,
+              completed_at: nowIso,
+            }
+          : null;
+
       setState((prev) => ({
         ...prev,
         tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+        taskCompletions: completionRecord
+          ? [completionRecord, ...prev.taskCompletions].slice(0, 200)
+          : prev.taskCompletions,
       }));
       if (isRemoteActive && supabase) {
         runDb(supabase.from('tasks').update(patch).eq('id', id), 'tasks.toggle');
+        if (completionRecord) {
+          runDb(
+            supabase.from('task_completions').insert(completionRecord),
+            'task_completions.insert',
+          );
+        }
       }
       if (isRecurring && nextCompleted && nextDueDate) {
         const [, m, d] = nextDueDate.split('-').map(Number);
         showToast(`完了しました（次回 ${m}/${d}）`);
+      } else if (completionRecord) {
+        showToast('完了履歴に保存しました');
       }
     },
-    [currentUser.id, isRemoteActive, state.tasks],
+    [currentUser.id, isRemoteActive, showToast, state.tasks],
   );
 
   const reviveShoppingTask = useCallback(
@@ -1524,6 +1572,172 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     },
     [isRemoteActive, state.tasks],
+  );
+
+  const nestTaskAsSubtask = useCallback(
+    (childTaskId: string, parentTaskId: string) => {
+      if (childTaskId === parentTaskId) return;
+      const child = state.tasks.find((t) => t.id === childTaskId);
+      const parent = state.tasks.find((t) => t.id === parentTaskId);
+      if (!child || !parent) return;
+      if (child.list_type === 'shopping' || parent.list_type === 'shopping') return;
+      if (child.subtasks.length > 0) {
+        showToast('サブタスクを持つタスクは入れ子にできません');
+        return;
+      }
+
+      const newSubtask: SubTask = {
+        id: makeUuid(),
+        title: child.title,
+        done: false,
+      };
+      const nextSubtasks = [...parent.subtasks, newSubtask];
+
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks
+          .filter((t) => t.id !== childTaskId)
+          .map((t) => (t.id === parentTaskId ? { ...t, subtasks: nextSubtasks } : t)),
+      }));
+      if (isRemoteActive && supabase) {
+        runDb(
+          supabase.from('tasks').update({ subtasks: nextSubtasks }).eq('id', parentTaskId),
+          'tasks.nestParent',
+        );
+        runDb(supabase.from('tasks').delete().eq('id', childTaskId), 'tasks.nestDeleteChild');
+      }
+      showToast(`「${child.title}」を「${parent.title}」の下に入れました`);
+    },
+    [isRemoteActive, showToast, state.tasks],
+  );
+
+  const promoteSubtaskToTask = useCallback(
+    (parentTaskId: string, subtaskId: string) => {
+      const hhId = state.household?.id;
+      const parent = state.tasks.find((t) => t.id === parentTaskId);
+      if (!hhId || !parent) return;
+      const targetSub = parent.subtasks.find((st) => st.id === subtaskId);
+      if (!targetSub) return;
+
+      const nextSubtasks = parent.subtasks.filter((st) => st.id !== subtaskId);
+      const promotedTask: TaskItem = {
+        id: makeUuid(),
+        household_id: hhId,
+        list_type: 'project',
+        title: targetSub.title,
+        assignee_id: parent.assignee_id,
+        due_date: null,
+        is_completed: false,
+        completed_by: null,
+        completed_at: null,
+        recurrence_rule: 'none',
+        subtasks: [],
+        url: null,
+        memo: null,
+        created_at: new Date().toISOString(),
+      };
+
+      setState((prev) => ({
+        ...prev,
+        tasks: [
+          promotedTask,
+          ...prev.tasks.map((t) => (t.id === parentTaskId ? { ...t, subtasks: nextSubtasks } : t)),
+        ],
+      }));
+      if (isRemoteActive && supabase) {
+        runDb(
+          supabase.from('tasks').update({ subtasks: nextSubtasks }).eq('id', parentTaskId),
+          'tasks.promoteParent',
+        );
+        runDb(supabase.from('tasks').insert(promotedTask), 'tasks.promoteInsert');
+      }
+      showToast(`「${targetSub.title}」を独立タスクに戻しました`);
+    },
+    [isRemoteActive, showToast, state.household?.id, state.tasks],
+  );
+
+  const restoreTaskFromHistory = useCallback(
+    (completion: TaskCompletion) => {
+      const hhId = state.household?.id;
+      if (!hhId) return;
+      const existing = completion.task_id
+        ? state.tasks.find((t) => t.id === completion.task_id)
+        : undefined;
+      const isLegacy = completion.id.startsWith('legacy-');
+
+      if (existing) {
+        const patch: Partial<TaskItem> = {
+          is_completed: false,
+          completed_by: null,
+          completed_at: null,
+        };
+        setState((prev) => ({
+          ...prev,
+          tasks: prev.tasks.map((t) => (t.id === existing.id ? { ...t, ...patch } : t)),
+          taskCompletions: isLegacy
+            ? prev.taskCompletions
+            : prev.taskCompletions.filter((c) => c.id !== completion.id),
+        }));
+        if (isRemoteActive && supabase) {
+          runDb(supabase.from('tasks').update(patch).eq('id', existing.id), 'tasks.restore');
+          if (!isLegacy) {
+            runDb(
+              supabase.from('task_completions').delete().eq('id', completion.id),
+              'task_completions.restoreDelete',
+            );
+          }
+        }
+      } else {
+        const recreated: TaskItem = {
+          id: makeUuid(),
+          household_id: hhId,
+          list_type: completion.list_type === 'routine' ? 'routine' : 'project',
+          title: completion.task_title,
+          assignee_id: null,
+          due_date: null,
+          is_completed: false,
+          completed_by: null,
+          completed_at: null,
+          recurrence_rule: completion.recurrence_rule ?? 'none',
+          subtasks: [],
+          url: null,
+          memo: null,
+          created_at: new Date().toISOString(),
+        };
+        setState((prev) => ({
+          ...prev,
+          tasks: [recreated, ...prev.tasks],
+          taskCompletions: isLegacy
+            ? prev.taskCompletions
+            : prev.taskCompletions.filter((c) => c.id !== completion.id),
+        }));
+        if (isRemoteActive && supabase) {
+          runDb(supabase.from('tasks').insert(recreated), 'tasks.recreateFromHistory');
+          if (!isLegacy) {
+            runDb(
+              supabase.from('task_completions').delete().eq('id', completion.id),
+              'task_completions.restoreDelete',
+            );
+          }
+        }
+      }
+      showToast(`「${completion.task_title}」をタスクに戻しました`);
+    },
+    [isRemoteActive, showToast, state.household?.id, state.tasks],
+  );
+
+  const deleteTaskCompletion = useCallback(
+    (id: string) => {
+      setState((prev) => ({
+        ...prev,
+        taskCompletions: prev.taskCompletions.filter((c) => c.id !== id),
+      }));
+      if (isRemoteActive && supabase) {
+        runDb(supabase.from('task_completions').delete().eq('id', id), 'task_completions.delete');
+      }
+      showToast('完了履歴を削除しました');
+    },
+    [isRemoteActive, showToast],
   );
 
   const updateTask = useCallback(
@@ -1677,8 +1891,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
             );
           }
           if (sections.has('tasks') && loadedSectionsRef.current.has('tasks')) {
-            void fetchAllTasksSection(hhId).then((allTasks) =>
-              setState((prev) => ({ ...prev, tasks: allTasks })),
+            void fetchAllTasksSection(hhId).then((data) =>
+              setState((prev) => ({
+                ...prev,
+                tasks: data.tasks,
+                taskCompletions: data.taskCompletions,
+              })),
             );
           }
           return;
@@ -2522,6 +2740,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     transactions: state.transactions,
     settlements: state.settlements,
     tasks: state.tasks,
+    taskCompletions: state.taskCompletions,
     notificationLogs: state.notificationLogs,
     chatMessages: state.chatMessages,
     albums: state.albums,
@@ -2558,6 +2777,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     toggleTaskComplete,
     reviveShoppingTask,
     toggleSubtask,
+    nestTaskAsSubtask,
+    promoteSubtaskToTask,
+    restoreTaskFromHistory,
+    deleteTaskCompletion,
     updateTask,
     deleteTask,
     sendPartnerNotification,

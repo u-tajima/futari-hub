@@ -9,6 +9,7 @@ import type {
   Household,
   NotificationLog,
   SettlementRecord,
+  TaskCompletion,
   TaskItem,
   Transaction,
 } from '../types/models';
@@ -22,6 +23,7 @@ export interface PersistedState {
   transactions: Transaction[];
   settlements: SettlementRecord[];
   tasks: TaskItem[];
+  taskCompletions: TaskCompletion[];
   notificationLogs: NotificationLog[];
   chatMessages: ChatMessage[];
   albums: Album[];
@@ -453,6 +455,19 @@ export function createInitialSeed(): PersistedState {
 
   const albumPhotos: AlbumPhoto[] = [];
 
+  const taskCompletions: TaskCompletion[] = [
+    {
+      id: 'tc-demo-1',
+      household_id: DEMO_HOUSEHOLD_ID,
+      task_id: 'task-r1',
+      task_title: 'お風呂の排水口・防カビ',
+      list_type: 'routine',
+      recurrence_rule: 'weekly',
+      completed_by: DEMO_USER_ME_ID,
+      completed_at: `${addDays(today, -6)}T20:15:00+09:00`,
+    },
+  ];
+
   return {
     household,
     users,
@@ -462,6 +477,7 @@ export function createInitialSeed(): PersistedState {
     transactions,
     settlements,
     tasks,
+    taskCompletions,
     notificationLogs: [],
     chatMessages,
     albums,
