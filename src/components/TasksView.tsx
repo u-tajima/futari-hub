@@ -435,11 +435,11 @@ export function TasksView() {
         open={sheetOpen}
         onClose={() => setSheetOpen(false)}
         title={editingTaskId ? 'タスクを編集' : 'タスクを追加'}
-        footer={
+        primaryAction={
           <button
             type="submit"
             form="task-upsert-form"
-            className="h-11 w-full rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
+            className="h-8 rounded-full bg-[#0F766E] px-4 text-[13px] font-semibold text-white transition active:scale-95"
           >
             {editingTaskId ? '保存' : '追加'}
           </button>

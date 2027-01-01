@@ -710,29 +710,14 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
         open={editorOpen}
         onClose={() => setEditorOpen(false)}
         title={editingEvent ? '予定を編集' : '新しい予定'}
-        footer={
-          <div className="flex items-center gap-2">
-            {editingEvent && (
-              <button
-                type="button"
-                onClick={() => {
-                  deleteEvent(editingEvent.id);
-                  setEditorOpen(false);
-                }}
-                aria-label="予定を削除"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#D9534F]"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            )}
-            <button
-              type="submit"
-              form="event-editor-form"
-              className="h-11 flex-1 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
-            >
-              {editingEvent ? '保存' : '追加'}
-            </button>
-          </div>
+        primaryAction={
+          <button
+            type="submit"
+            form="event-editor-form"
+            className="h-8 rounded-full bg-[#0F766E] px-4 text-[13px] font-semibold text-white transition active:scale-95"
+          >
+            {editingEvent ? '保存' : '追加'}
+          </button>
         }
       >
         <form id="event-editor-form" onSubmit={handleSave} className="space-y-4">
@@ -935,6 +920,20 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
                   </button>
                 </div>
               </div>
+            )}
+
+            {editingEvent && (
+              <button
+                type="button"
+                onClick={() => {
+                  deleteEvent(editingEvent.id);
+                  setEditorOpen(false);
+                }}
+                className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-white text-[14px] font-medium text-[#D9534F] active:bg-[#FEE2E2]"
+              >
+                <Trash2 className="h-4 w-4" />
+                この予定を削除
+              </button>
             )}
           </form>
       </BottomSheet>

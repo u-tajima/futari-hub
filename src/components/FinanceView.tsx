@@ -410,16 +410,14 @@ export function FinanceView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string) 
         open={quickInputOpen}
         onClose={() => setQuickInputOpen(false)}
         title="立替・支出を記録"
-        footer={
+        primaryAction={
           <button
             type="submit"
             form="quick-expense-form"
             disabled={Number(amountDigits) <= 0}
-            className="h-11 w-full rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white disabled:opacity-35"
+            className="h-8 rounded-full bg-[#0F766E] px-4 text-[13px] font-semibold text-white transition active:scale-95 disabled:opacity-35"
           >
-            {Number(amountDigits) > 0
-              ? `${formatCurrency(Number(amountDigits))} を記録`
-              : '金額を入力'}
+            記録
           </button>
         }
       >
@@ -552,13 +550,13 @@ export function FinanceView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string) 
         open={accountsSheetOpen}
         onClose={() => setAccountsSheetOpen(false)}
         title="共通口座・残高メモ"
-        footer={
+        primaryAction={
           <button
             type="submit"
             form="balance-memo-form"
-            className="h-11 w-full rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
+            className="h-8 rounded-full bg-[#0F766E] px-4 text-[13px] font-semibold text-white transition active:scale-95"
           >
-            残高メモを保存
+            保存
           </button>
         }
       >
@@ -632,28 +630,15 @@ export function FinanceView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string) 
         open={Boolean(editingTx)}
         onClose={() => setEditingTx(null)}
         title={editingTx?.status === 'provisional' ? '仮計上明細' : '明細の編集'}
-        footer={
+        primaryAction={
           editingTx && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  deleteTransaction(editingTx.id);
-                  setEditingTx(null);
-                }}
-                aria-label="明細を削除"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#D9534F]"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-              <button
-                type="submit"
-                form="tx-edit-form"
-                className="h-11 flex-1 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
-              >
-                保存
-              </button>
-            </div>
+            <button
+              type="submit"
+              form="tx-edit-form"
+              className="h-8 rounded-full bg-[#0F766E] px-4 text-[13px] font-semibold text-white transition active:scale-95"
+            >
+              保存
+            </button>
           )
         }
       >
@@ -829,6 +814,18 @@ export function FinanceView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string) 
                 </div>
               </div>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                deleteTransaction(editingTx.id);
+                setEditingTx(null);
+              }}
+              className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-white text-[14px] font-medium text-[#D9534F] active:bg-[#FEE2E2]"
+            >
+              <Trash2 className="h-4 w-4" />
+              この明細を削除
+            </button>
           </form>
         )}
       </BottomSheet>
@@ -943,14 +940,14 @@ export function FinanceView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string) 
         onClose={() => setCsvSheetOpen(false)}
         title="CSV突合・確定"
         subtitle="仮計上と自動照合（金額一致・±3日以内）"
-        footer={
+        primaryAction={
           csvPreview.length > 0 ? (
             <button
               type="button"
               onClick={handleApplyCsv}
-              className="h-11 w-full rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
+              className="h-8 rounded-full bg-[#0F766E] px-3.5 text-[13px] font-semibold text-white transition active:scale-95"
             >
-              確定して反映（更新 {matchCount} / 新規 {newCount}）
+              反映 ({matchCount + newCount})
             </button>
           ) : undefined
         }

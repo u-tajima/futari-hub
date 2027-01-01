@@ -559,30 +559,14 @@ export function AlbumView({ selectedAlbumId, onSelectAlbum, onNavigate }: AlbumV
         open={editorOpen}
         onClose={() => setEditorOpen(false)}
         title={editingAlbum ? 'アルバムを編集' : '新しいアルバム'}
-        footer={
-          <div className="flex items-center gap-2">
-            {editingAlbum && (
-              <button
-                type="button"
-                onClick={() => {
-                  deleteAlbum(editingAlbum.id);
-                  setEditorOpen(false);
-                  onSelectAlbum(null);
-                }}
-                aria-label="アルバムを削除"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#D9534F]"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            )}
-            <button
-              type="submit"
-              form="album-editor-form"
-              className="h-11 flex-1 rounded-xl bg-[#0F766E] text-[15px] font-semibold text-white"
-            >
-              {editingAlbum ? '保存' : '作成'}
-            </button>
-          </div>
+        primaryAction={
+          <button
+            type="submit"
+            form="album-editor-form"
+            className="h-8 rounded-full bg-[#0F766E] px-4 text-[13px] font-semibold text-white transition active:scale-95"
+          >
+            {editingAlbum ? '保存' : '作成'}
+          </button>
         }
       >
         <form id="album-editor-form" onSubmit={handleSaveAlbum} className="space-y-4">
@@ -684,6 +668,21 @@ export function AlbumView({ selectedAlbumId, onSelectAlbum, onNavigate }: AlbumV
               </div>
             </div>
           </div>
+
+          {editingAlbum && (
+            <button
+              type="button"
+              onClick={() => {
+                deleteAlbum(editingAlbum.id);
+                setEditorOpen(false);
+                onSelectAlbum(null);
+              }}
+              className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-white text-[14px] font-medium text-[#D9534F] active:bg-[#FEE2E2]"
+            >
+              <Trash2 className="h-4 w-4" />
+              このアルバムを削除
+            </button>
+          )}
         </form>
       </BottomSheet>
     );
