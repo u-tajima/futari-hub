@@ -44,7 +44,7 @@ export function formatTimeRange(startIso: string, endIso?: string | null, isAllD
 
 export function getMonthGrid(year: number, monthIndex: number): string[] {
   const firstDay = new Date(year, monthIndex, 1);
-  const startOffset = firstDay.getDay(); // Sunday = 0
+  const startOffset = (firstDay.getDay() + 6) % 7; // Monday = 0, Sunday = 6
   const gridStart = new Date(year, monthIndex, 1 - startOffset);
   const days: string[] = [];
   for (let i = 0; i < 42; i++) {
@@ -57,7 +57,7 @@ export function getMonthGrid(year: number, monthIndex: number): string[] {
 export function getWeekGrid(anchorDateKey: string): string[] {
   const [y, m, d] = anchorDateKey.split('-').map(Number);
   const anchor = new Date(y, m - 1, d);
-  const startOffset = anchor.getDay();
+  const startOffset = (anchor.getDay() + 6) % 7; // Monday = 0, Sunday = 6
   const days: string[] = [];
   for (let i = 0; i < 7; i++) {
     const dt = new Date(y, m - 1, d - startOffset + i);

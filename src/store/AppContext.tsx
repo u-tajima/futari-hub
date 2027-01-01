@@ -158,9 +158,6 @@ interface AppContextValue {
   }) => void;
   toggleTaskComplete: (id: string) => void;
   reviveShoppingTask: (id: string) => void;
-  toggleSubtask: (taskId: string, subtaskId: string) => void;
-  nestTaskAsSubtask: (childTaskId: string, parentTaskId: string) => void;
-  promoteSubtaskToTask: (parentTaskId: string, subtaskId: string) => void;
   restoreTaskFromHistory: (completion: TaskCompletion) => void;
   deleteTaskCompletion: (id: string) => void;
   updateTask: (id: string, patch: Partial<TaskItem>) => void;
@@ -1493,7 +1490,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
               completed_by: currentUser.id,
               completed_at: nowIso,
               due_date: nextDueDate,
-              subtasks: target.subtasks.map((st) => ({ ...st, done: false })),
             }
           : {
               is_completed: nextCompleted,
@@ -1554,106 +1550,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       showToast('買い物リストに戻しました');
     },
     [isRemoteActive, showToast],
-  );
-
-  const toggleSubtask = useCallback(
-    (taskId: string, subtaskId: string) => {
-      const target = state.tasks.find((t) => t.id === taskId);
-      if (!target) return;
-      const subtasks = target.subtasks.map((st) =>
-        st.id === subtaskId ? { ...st, done: !st.done } : st,
-      );
-      setState((prev) => ({
-        ...prev,
-        tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, subtasks } : t)),
-      }));
-      if (isRemoteActive && supabase) {
-        runDb(supabase.from('tasks').update({ subtasks }).eq('id', taskId), 'tasks.subtask');
-      }
-    },
-    [isRemoteActive, state.tasks],
-  );
-
-  const nestTaskAsSubtask = useCallback(
-    (childTaskId: string, parentTaskId: string) => {
-      if (childTaskId === parentTaskId) return;
-      const child = state.tasks.find((t) => t.id === childTaskId);
-      const parent = state.tasks.find((t) => t.id === parentTaskId);
-      if (!child || !parent) return;
-      if (child.list_type === 'shopping' || parent.list_type === 'shopping') return;
-      if (child.subtasks.length > 0) {
-        showToast('サブタスクを持つタスクは入れ子にできません');
-        return;
-      }
-
-      const newSubtask: SubTask = {
-        id: makeUuid(),
-        title: child.title,
-        done: false,
-      };
-      const nextSubtasks = [...parent.subtasks, newSubtask];
-
-      setState((prev) => ({
-        ...prev,
-        tasks: prev.tasks
-          .filter((t) => t.id !== childTaskId)
-          .map((t) => (t.id === parentTaskId ? { ...t, subtasks: nextSubtasks } : t)),
-      }));
-      if (isRemoteActive && supabase) {
-        runDb(
-          supabase.from('tasks').update({ subtasks: nextSubtasks }).eq('id', parentTaskId),
-          'tasks.nestParent',
-        );
-        runDb(supabase.from('tasks').delete().eq('id', childTaskId), 'tasks.nestDeleteChild');
-      }
-      showToast(`「${child.title}」を「${parent.title}」の下に入れました`);
-    },
-    [isRemoteActive, showToast, state.tasks],
-  );
-
-  const promoteSubtaskToTask = useCallback(
-    (parentTaskId: string, subtaskId: string) => {
-      const hhId = state.household?.id;
-      const parent = state.tasks.find((t) => t.id === parentTaskId);
-      if (!hhId || !parent) return;
-      const targetSub = parent.subtasks.find((st) => st.id === subtaskId);
-      if (!targetSub) return;
-
-      const nextSubtasks = parent.subtasks.filter((st) => st.id !== subtaskId);
-      const promotedTask: TaskItem = {
-        id: makeUuid(),
-        household_id: hhId,
-        list_type: 'project',
-        title: targetSub.title,
-        assignee_id: parent.assignee_id,
-        due_date: null,
-        is_completed: false,
-        completed_by: null,
-        completed_at: null,
-        recurrence_rule: 'none',
-        subtasks: [],
-        url: null,
-        memo: null,
-        created_at: new Date().toISOString(),
-      };
-
-      setState((prev) => ({
-        ...prev,
-        tasks: [
-          promotedTask,
-          ...prev.tasks.map((t) => (t.id === parentTaskId ? { ...t, subtasks: nextSubtasks } : t)),
-        ],
-      }));
-      if (isRemoteActive && supabase) {
-        runDb(
-          supabase.from('tasks').update({ subtasks: nextSubtasks }).eq('id', parentTaskId),
-          'tasks.promoteParent',
-        );
-        runDb(supabase.from('tasks').insert(promotedTask), 'tasks.promoteInsert');
-      }
-      showToast(`「${targetSub.title}」を独立タスクに戻しました`);
-    },
-    [isRemoteActive, showToast, state.household?.id, state.tasks],
   );
 
   const restoreTaskFromHistory = useCallback(
@@ -2776,9 +2672,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     addTask,
     toggleTaskComplete,
     reviveShoppingTask,
-    toggleSubtask,
-    nestTaskAsSubtask,
-    promoteSubtaskToTask,
     restoreTaskFromHistory,
     deleteTaskCompletion,
     updateTask,

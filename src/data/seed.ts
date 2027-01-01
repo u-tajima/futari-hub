@@ -393,10 +393,7 @@ export function createInitialSeed(): PersistedState {
       completed_by: null,
       completed_at: null,
       recurrence_rule: 'none',
-      subtasks: [
-        { id: 'st-1', title: 'マイナンバーカード準備', done: true },
-        { id: 'st-2', title: '自治体アプリからオンライン申請', done: false },
-      ],
+      subtasks: [],
       url: 'https://www.furusato-tax.jp/',
       memo: '1月10日必着なので早めに完了させる',
       created_at: nowIso,
@@ -412,10 +409,7 @@ export function createInitialSeed(): PersistedState {
       completed_by: null,
       completed_at: null,
       recurrence_rule: 'none',
-      subtasks: [
-        { id: 'st-3', title: '証券番号を確認', done: false },
-        { id: 'st-4', title: '補償プランを比較', done: false },
-      ],
+      subtasks: [],
       url: null,
       memo: '郵送書類がリビング棚にあり',
       created_at: nowIso,

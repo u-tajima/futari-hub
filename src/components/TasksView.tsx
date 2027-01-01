@@ -1,11 +1,9 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
-  ArrowUpRight,
   Bell,
   Check,
   ChevronDown,
   ChevronRight,
-  GripVertical,
   Plus,
   Repeat,
   RotateCcw,
@@ -50,9 +48,6 @@ export function TasksView() {
     updateTask,
     toggleTaskComplete,
     reviveShoppingTask,
-    toggleSubtask,
-    nestTaskAsSubtask,
-    promoteSubtaskToTask,
     restoreTaskFromHistory,
     deleteTaskCompletion,
     deleteTask,
@@ -62,25 +57,15 @@ export function TasksView() {
   const [quickShopTitle, setQuickShopTitle] = useState('');
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [taskHistoryExpanded, setTaskHistoryExpanded] = useState(false);
-  const [expandedSubtaskIds, setExpandedSubtaskIds] = useState<Record<string, boolean>>({});
 
-  // Pointer-based drag & drop state (works on both iOS Safari touch & desktop mouse)
-  const taskRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-  const [draggingTask, setDraggingTask] = useState<{
-    id: string;
-    title: string;
-    x: number;
-    y: number;
-  } | null>(null);
-  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
-
-  // Simple Task Sheet (no 詳細設定 / no サブタスク欄 — drag & drop to nest!)
+  // Simple Task Sheet (Title, Recurrence, Due Date, Assignee, Memo)
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [assigneeId, setAssigneeId] = useState<string>('');
   const [dueDate, setDueDate] = useState('');
   const [recurrence, setRecurrence] = useState<TaskRecurrence>('none');
+  const [memo, setMemo] = useState('');
 
   const shoppingActive = useMemo(
     () => tasks.filter((t) => t.list_type === 'shopping' && !t.is_completed),
@@ -134,16 +119,13 @@ export function TasksView() {
     setQuickShopTitle('');
   };
 
-  const toggleSubtasksExpanded = (taskId: string) => {
-    setExpandedSubtaskIds((prev) => ({ ...prev, [taskId]: !prev[taskId] }));
-  };
-
   const openCreateSheet = () => {
     setEditingTaskId(null);
     setTitle('');
     setAssigneeId('');
     setDueDate('');
     setRecurrence('none');
+    setMemo('');
     setSheetOpen(true);
   };
 
@@ -153,6 +135,7 @@ export function TasksView() {
     setAssigneeId(task.assignee_id ?? '');
     setDueDate(task.due_date ?? '');
     setRecurrence(task.recurrence_rule ?? 'none');
+    setMemo(task.memo ?? '');
     setSheetOpen(true);
   };
 
@@ -168,6 +151,7 @@ export function TasksView() {
         assignee_id: assigneeId || null,
         due_date: dueDate || null,
         recurrence_rule: recurrence,
+        memo: memo.trim() || null,
       });
     } else {
       addTask({
@@ -176,52 +160,10 @@ export function TasksView() {
         assignee_id: assigneeId || null,
         due_date: dueDate || null,
         recurrence_rule: recurrence,
+        memo: memo.trim() || null,
       });
     }
     setSheetOpen(false);
-  };
-
-  const findDropTarget = (clientX: number, clientY: number, draggingId: string): string | null => {
-    for (const [id, el] of taskRowRefs.current.entries()) {
-      if (id === draggingId) continue;
-      const rect = el.getBoundingClientRect();
-      if (
-        clientX >= rect.left &&
-        clientX <= rect.right &&
-        clientY >= rect.top &&
-        clientY <= rect.bottom
-      ) {
-        return id;
-      }
-    }
-    return null;
-  };
-
-  const handleDragStart = (e: React.PointerEvent<HTMLButtonElement>, task: TaskItem) => {
-    if (task.subtasks.length > 0) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setDraggingTask({ id: task.id, title: task.title, x: e.clientX, y: e.clientY });
-    setDropTargetId(null);
-  };
-
-  const handleDragMove = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (!draggingTask) return;
-    e.preventDefault();
-    setDraggingTask((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
-    setDropTargetId(findDropTarget(e.clientX, e.clientY, draggingTask.id));
-  };
-
-  const handleDragEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (!draggingTask) return;
-    e.preventDefault();
-    const targetId = findDropTarget(e.clientX, e.clientY, draggingTask.id);
-    if (targetId) {
-      nestTaskAsSubtask(draggingTask.id, targetId);
-      setExpandedSubtaskIds((prev) => ({ ...prev, [targetId]: true }));
-    }
-    setDraggingTask(null);
-    setDropTargetId(null);
   };
 
   const handleNotifyShopping = () => {
@@ -342,7 +284,7 @@ export function TasksView() {
         </div>
       </section>
 
-      {/* SECTION 2: Unified Tasks + Drag-to-Nest Subtasks + Completion History */}
+      {/* SECTION 2: Unified Tasks + Completion History */}
       <section className="space-y-2">
         <div className="flex items-center justify-between px-1">
           <h2 className="text-[13px] font-semibold text-[#8E8E93]">
@@ -364,23 +306,11 @@ export function TasksView() {
             activeTasks.map((task, idx) => {
               const isRecurring = task.recurrence_rule && task.recurrence_rule !== 'none';
               const assigneeName = findUserName(task.assignee_id);
-              const doneSubs = task.subtasks.filter((s) => s.done).length;
-              const isSubsExpanded = Boolean(expandedSubtaskIds[task.id]);
-              const isDragging = draggingTask?.id === task.id;
-              const isDropTarget = dropTargetId === task.id;
 
               return (
                 <div
                   key={task.id}
-                  ref={(el) => {
-                    if (el) taskRowRefs.current.set(task.id, el);
-                    else taskRowRefs.current.delete(task.id);
-                  }}
-                  className={`px-4 py-3 transition ${
-                    idx > 0 ? 'border-t border-[#E5E5EA]' : ''
-                  } ${isDragging ? 'opacity-35' : ''} ${
-                    isDropTarget ? 'bg-[#F0FDFA] ring-2 ring-inset ring-[#0F766E]' : ''
-                  }`}
+                  className={`px-4 py-3 ${idx > 0 ? 'border-t border-[#E5E5EA]' : ''}`}
                 >
                   <div className="flex items-start gap-2.5">
                     <button
@@ -392,12 +322,12 @@ export function TasksView() {
                       <Check className="h-3 w-3" />
                     </button>
 
-                    <div className="min-w-0 flex-1">
-                      <button
-                        type="button"
-                        onClick={() => openEditSheet(task)}
-                        className="flex w-full items-start justify-between gap-2 text-left"
-                      >
+                    <button
+                      type="button"
+                      onClick={() => openEditSheet(task)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex items-start justify-between gap-2">
                         <span className="text-[15px] font-medium text-[#1C1C1E]">{task.title}</span>
                         <span className="flex shrink-0 items-center gap-1.5 pt-0.5">
                           {isRecurring && (
@@ -412,97 +342,25 @@ export function TasksView() {
                             </span>
                           )}
                         </span>
-                      </button>
+                      </div>
 
-                      {(assigneeName || task.subtasks.length > 0) && (
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-[#8E8E93]">
-                          {assigneeName && <span>{assigneeName}</span>}
-
-                          {task.subtasks.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => toggleSubtasksExpanded(task.id)}
-                              className="inline-flex items-center gap-0.5 rounded-md bg-[#F2F2F7] px-1.5 py-0.5 text-[11px] font-medium text-[#636366] active:bg-[#E5E5EA]"
-                            >
-                              <span>
-                                サブ {doneSubs}/{task.subtasks.length}
-                              </span>
-                              {isSubsExpanded ? (
-                                <ChevronDown className="h-3 w-3" />
-                              ) : (
-                                <ChevronRight className="h-3 w-3" />
-                              )}
-                            </button>
-                          )}
-                        </div>
+                      {assigneeName && (
+                        <p className="mt-0.5 text-[12px] text-[#8E8E93]">{assigneeName}</p>
                       )}
 
-                      {task.subtasks.length > 0 && isSubsExpanded && (
-                        <div className="mt-2 space-y-1.5 border-t border-[#F2F2F7] pt-2">
-                          {task.subtasks.map((st) => (
-                            <div key={st.id} className="flex items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() => toggleSubtask(task.id, st.id)}
-                                className="flex min-w-0 flex-1 items-center gap-2 text-left text-[13px]"
-                              >
-                                <span
-                                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                                    st.done
-                                      ? 'border-[#0F766E] bg-[#0F766E] text-white'
-                                      : 'border-[#C7C7CC] text-transparent'
-                                  }`}
-                                >
-                                  <Check className="h-2.5 w-2.5" />
-                                </span>
-                                <span
-                                  className={`truncate ${
-                                    st.done ? 'line-through text-[#8E8E93]' : 'text-[#3C3C43]'
-                                  }`}
-                                >
-                                  {st.title}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => promoteSubtaskToTask(task.id, st.id)}
-                                aria-label={`${st.title}を独立タスクに戻す`}
-                                className="shrink-0 p-1 text-[#C7C7CC] active:text-[#0F766E]"
-                              >
-                                <ArrowUpRight className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
+                      {task.memo && (
+                        <p className="mt-1 line-clamp-1 text-[12px] text-[#636366]">{task.memo}</p>
                       )}
-                    </div>
+                    </button>
 
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      {task.subtasks.length === 0 && (
-                        <button
-                          type="button"
-                          onPointerDown={(e) => handleDragStart(e, task)}
-                          onPointerMove={handleDragMove}
-                          onPointerUp={handleDragEnd}
-                          onPointerCancel={() => {
-                            setDraggingTask(null);
-                            setDropTargetId(null);
-                          }}
-                          aria-label={`${task.title}をドラッグして別タスクの下に入れる`}
-                          className="touch-none cursor-grab p-1 text-[#C7C7CC] active:cursor-grabbing active:text-[#0F766E]"
-                        >
-                          <GripVertical className="h-4 w-4" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => deleteTask(task.id)}
-                        aria-label="タスクを削除"
-                        className="p-1 text-[#C7C7CC] hover:text-[#D9534F]"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => deleteTask(task.id)}
+                      aria-label="タスクを削除"
+                      className="shrink-0 p-1 text-[#C7C7CC] hover:text-[#D9534F]"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
                   </div>
                 </div>
               );
@@ -572,17 +430,7 @@ export function TasksView() {
         </div>
       </section>
 
-      {/* Floating Drag Preview */}
-      {draggingTask && (
-        <div
-          className="pointer-events-none fixed z-50 max-w-[260px] -translate-x-1/2 -translate-y-1/2 rounded-xl bg-white/95 px-3.5 py-2 text-[14px] font-medium text-[#1C1C1E] shadow-xl ring-1 ring-[#0F766E]/30 backdrop-blur-sm"
-          style={{ left: draggingTask.x, top: draggingTask.y }}
-        >
-          <p className="truncate">{draggingTask.title}</p>
-        </div>
-      )}
-
-      {/* Simple Create / Edit Task Sheet */}
+      {/* Create / Edit Task Sheet */}
       <BottomSheet
         open={sheetOpen}
         onClose={() => setSheetOpen(false)}
@@ -669,6 +517,21 @@ export function TasksView() {
                 <option value={currentUser.id}>{currentUser.display_name}</option>
                 {partner && <option value={partner.id}>{partner.display_name}</option>}
               </select>
+            </div>
+
+            <div className="border-t border-[#E5E5EA] px-4 py-2.5">
+              <label htmlFor="task-memo" className="mb-1 block text-[12px] text-[#8E8E93]">
+                メモ
+              </label>
+              <textarea
+                id="task-memo"
+                name="taskMemo"
+                rows={3}
+                value={memo}
+                onChange={(e) => setMemo(e.target.value)}
+                placeholder="手順やURLなどのメモ..."
+                className="w-full resize-none text-[14px] leading-relaxed outline-none placeholder:text-[#AEAEB2]"
+              />
             </div>
           </div>
         </form>

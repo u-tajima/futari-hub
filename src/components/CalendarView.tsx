@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   CalendarSync,
+  Check,
   ChevronLeft,
   ChevronRight,
   Images,
@@ -22,11 +23,19 @@ import {
 } from '../lib/date';
 import { parseIcsCalendar } from '../lib/icsParser';
 import { useApp } from '../store/AppContext';
-import type { CalendarEvent, EventRecurrence, OwnerType } from '../types/models';
+import type { CalendarEvent, EventRecurrence, OwnerType, TaskRecurrence } from '../types/models';
 import { BottomSheet } from './BottomSheet';
 import { LinkifiedText } from './LinkifiedText';
 
-const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
+const WEEKDAYS = ['月', '火', '水', '木', '金', '土', '日'];
+
+const TASK_RECURRENCE_LABEL: Record<TaskRecurrence, string> = {
+  none: '',
+  daily: '毎日',
+  weekly: '毎週',
+  biweekly: '隔週',
+  monthly: '毎月',
+};
 
 const RECURRENCE_LABEL: Record<EventRecurrence, string> = {
   none: '繰り返しなし',
@@ -37,6 +46,7 @@ const RECURRENCE_LABEL: Record<EventRecurrence, string> = {
 
 export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string) => void }) {
   const {
+    users,
     currentUser,
     partner,
     events,
@@ -45,6 +55,7 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
     addEvent,
     updateEvent,
     deleteEvent,
+    toggleTaskComplete,
     addAlbum,
     connectGoogleCalendar,
     syncGoogleCalendarApi,
@@ -99,33 +110,31 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
   }, [monthDays, cursorMonth]);
 
   const tasksWithDue = useMemo(
-    () => tasks.filter((t) => t.due_date && !t.is_completed),
+    () => tasks.filter((t) => t.list_type !== 'shopping' && t.due_date && !t.is_completed),
     [tasks],
   );
 
-  const weekScheduleMap = useMemo(() => {
-    const map = new Map<string, { events: CalendarEvent[]; tasks: typeof tasksWithDue }>();
+  const weekEventsMap = useMemo(() => {
+    const map = new Map<string, CalendarEvent[]>();
     for (const day of weekDays) {
       const dayEvents = events
         .filter((ev) => doesEventOccurOnDate(ev, day))
         .sort((a, b) => a.start_at.localeCompare(b.start_at));
-      const dayTasks = tasksWithDue.filter((t) => t.due_date === day);
-      map.set(day, { events: dayEvents, tasks: dayTasks });
+      map.set(day, dayEvents);
     }
     return map;
-  }, [weekDays, events, tasksWithDue]);
+  }, [weekDays, events]);
 
-  const monthScheduleMap = useMemo(() => {
-    const map = new Map<string, { events: CalendarEvent[]; tasks: typeof tasksWithDue }>();
+  const monthEventsMap = useMemo(() => {
+    const map = new Map<string, CalendarEvent[]>();
     for (const day of visibleMonthDays) {
       const dayEvents = events
         .filter((ev) => doesEventOccurOnDate(ev, day))
         .sort((a, b) => a.start_at.localeCompare(b.start_at));
-      const dayTasks = tasksWithDue.filter((t) => t.due_date === day);
-      map.set(day, { events: dayEvents, tasks: dayTasks });
+      map.set(day, dayEvents);
     }
     return map;
-  }, [visibleMonthDays, events, tasksWithDue]);
+  }, [visibleMonthDays, events]);
 
   const albumCountByEvent = useMemo(() => {
     const map = new Map<string, number>();
@@ -309,36 +318,19 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
     return 'bg-[#3B6EA5]/15 text-[#275180]';
   };
 
-  const renderDayChips = (
-    dayEvents: CalendarEvent[],
-    dayTasks: typeof tasksWithDue,
-    maxItems: number,
-  ) => {
-    const chips: { key: string; label: string; className: string }[] = [
-      ...dayEvents.map((ev) => ({
-        key: ev.id,
-        label: ev.title,
-        className: eventChipClass(ev),
-      })),
-      ...dayTasks.map((t) => ({
-        key: t.id,
-        label: t.title,
-        className: 'bg-[#FDF3DC] text-[#8C6818]',
-      })),
-    ];
-
-    if (chips.length === 0) return null;
-    const visible = chips.slice(0, maxItems);
-    const overflow = chips.length - visible.length;
+  const renderDayChips = (dayEvents: CalendarEvent[], maxItems: number) => {
+    if (dayEvents.length === 0) return null;
+    const visible = dayEvents.slice(0, maxItems);
+    const overflow = dayEvents.length - visible.length;
 
     return (
       <div className="mt-1 flex w-full flex-col gap-[2px]">
-        {visible.map((chip) => (
+        {visible.map((ev) => (
           <span
-            key={chip.key}
-            className={`block w-full truncate rounded-[4px] px-[3px] py-[1px] text-left text-[10px] leading-[1.3] font-medium ${chip.className}`}
+            key={ev.id}
+            className={`block w-full truncate rounded-[4px] px-[3px] py-[1px] text-left text-[10px] leading-[1.3] font-medium ${eventChipClass(ev)}`}
           >
-            {chip.label}
+            {ev.title}
           </span>
         ))}
         {overflow > 0 && (
@@ -461,9 +453,7 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
               const isSelected = day === selectedDate;
               const isToday = day === today;
               const dayNum = Number(day.slice(8, 10));
-              const bundle = weekScheduleMap.get(day);
-              const dayEvents = bundle?.events ?? [];
-              const dayTasks = bundle?.tasks ?? [];
+              const dayEvents = weekEventsMap.get(day) ?? [];
 
               return (
                 <button
@@ -476,10 +466,10 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
                 >
                   <span
                     className={`text-[10px] font-medium ${
-                      idx === 0
-                        ? 'text-[#D9534F]'
+                      idx === 5
+                        ? 'text-[#3B6EA5]'
                         : idx === 6
-                          ? 'text-[#3B6EA5]'
+                          ? 'text-[#D9534F]'
                           : 'text-[#8E8E93]'
                     }`}
                   >
@@ -497,7 +487,7 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
                     {dayNum}
                   </span>
 
-                  {renderDayChips(dayEvents, dayTasks, 5)}
+                  {renderDayChips(dayEvents, 5)}
                 </button>
               );
             })}
@@ -528,7 +518,7 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
                 <span
                   key={w}
                   className={
-                    i === 0 ? 'text-[#D9534F]' : i === 6 ? 'text-[#3B6EA5]' : 'text-[#8E8E93]'
+                    i === 5 ? 'text-[#3B6EA5]' : i === 6 ? 'text-[#D9534F]' : 'text-[#8E8E93]'
                   }
                 >
                   {w}
@@ -541,9 +531,7 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
                 const isSelected = day === selectedDate;
                 const isToday = day === today;
                 const isCurrentMonth = Number(day.slice(5, 7)) - 1 === cursorMonth;
-                const bundle = monthScheduleMap.get(day);
-                const dayEvents = bundle?.events ?? [];
-                const dayTasks = bundle?.tasks ?? [];
+                const dayEvents = monthEventsMap.get(day) ?? [];
                 const dayNum = Number(day.slice(8, 10));
 
                 return (
@@ -569,7 +557,7 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
                       {dayNum}
                     </span>
 
-                    {renderDayChips(dayEvents, dayTasks, 3)}
+                    {renderDayChips(dayEvents, 3)}
                   </button>
                 );
               })}
@@ -666,22 +654,52 @@ export function CalendarView({ onOpenAlbum }: { onOpenAlbum?: (albumId?: string)
                 );
               })}
 
-              {selectedDayTasks.map((task, idx) => (
-                <div
-                  key={task.id}
-                  className={`flex items-start gap-3 px-4 py-3 ${
-                    idx > 0 || selectedDayEvents.length > 0 ? 'border-t border-[#E5E5EA]' : ''
-                  }`}
-                >
-                  <span className="mt-1 h-9 w-[3px] shrink-0 rounded-full bg-[#C68B2C]" />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[15px] font-medium text-[#1C1C1E]">{task.title}</p>
-                    <p className="mt-0.5 text-[12px] text-[#8E8E93]">
-                      {task.list_type === 'routine' ? '家事の期限' : '手続きの期限'}
-                    </p>
+              {selectedDayTasks.map((task, idx) => {
+                const assigneeName = task.assignee_id
+                  ? users.find((u) => u.id === task.assignee_id)?.display_name
+                  : null;
+                const recLabel =
+                  task.recurrence_rule && task.recurrence_rule !== 'none'
+                    ? TASK_RECURRENCE_LABEL[task.recurrence_rule]
+                    : '';
+
+                return (
+                  <div
+                    key={task.id}
+                    className={`flex items-start gap-3 px-4 py-3 ${
+                      idx > 0 || selectedDayEvents.length > 0 ? 'border-t border-[#E5E5EA]' : ''
+                    }`}
+                  >
+                    <span className="mt-1 h-9 w-[3px] shrink-0 rounded-full bg-[#C68B2C]" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[15px] font-medium text-[#1C1C1E]">{task.title}</p>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px] text-[#8E8E93]">
+                        <span>タスク期限</span>
+                        {assigneeName && <span>· {assigneeName}</span>}
+                        {recLabel && (
+                          <span className="inline-flex items-center gap-0.5">
+                            <Repeat className="h-3 w-3" />
+                            {recLabel}
+                          </span>
+                        )}
+                      </div>
+                      {task.memo && (
+                        <p className="mt-1 text-[12px] text-[#636366]">
+                          <LinkifiedText text={task.memo} />
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => toggleTaskComplete(task.id)}
+                      aria-label={`${task.title}を完了にする`}
+                      className="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-[1.5px] border-[#C7C7CC] text-transparent transition active:border-[#0F766E] active:bg-[#0F766E]/10"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </>
           )}
         </div>
